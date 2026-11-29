@@ -55,6 +55,8 @@ async function mockCall(action, payload) {
   }
   if (action === 'me.link') return { staff: { name: 'スタッフ' } };
   if (action === 'mgr.load') return JSON.parse(JSON.stringify(mockData.mgr));
+  if (action === 'mgr.saveFrames') return { frames: payload.frames.map((f, i) => ({ ...f, row: i + 2 })) };
+  if (action === 'mgr.saveShifts') return { saved: payload.shifts.length, revision: (payload.revision || 1) + 1 };
   return {};                                     // 保存系は何もしない
 }
 

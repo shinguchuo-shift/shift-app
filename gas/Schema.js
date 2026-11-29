@@ -19,6 +19,7 @@ var SHEET_NAME = {
   Submissions:  '提出',
   Requests:     '希望',
   Demand:       '必要人数',
+  Frames:       'シフト枠',
   Rules:        'ルール',
   Shifts:       'シフト',
   DayNotes:     '備考',
@@ -107,6 +108,17 @@ var COLUMNS = {
   Demand: [
     ['day_type',  '平日・土日'],
     ['start_min', '開始'],
+    ['hall',      'ホール'],
+    ['kitchen',   'キッチン']
+  ],
+
+  // シフト枠（2026-11-29 オーナー要望）。朝・昼・夕方・夜などの枠を先に決め、希望を出している人を当てこむ。
+  // 自動作成と人数の計算はこのシートを使う（行が1つも無いときだけ、前の「必要人数」シートを使う）
+  Frames: [
+    ['name',      '枠名'],
+    ['day_type',  '曜日区分'],
+    ['start_min', '開始'],
+    ['end_min',   '終了'],
     ['hall',      'ホール'],
     ['kitchen',   'キッチン']
   ],
@@ -252,6 +264,9 @@ var TEXT_COLUMNS = {
  * 見出し（COLUMNS）と同じ考え方を、セルの値にも広げたもの。
  * =================================================================== */
 
+/** シフト枠の曜日区分。祝日は土日より優先する */
+var FRAME_DAY_TYPES = { weekday: '平日', sat: '土曜', sun: '日曜', holiday: '祝日' };
+
 /** 選択肢の値：コード → シートの日本語。シート名ごとに分けている列もある。 */
 var VALUE_MAPS = {
   dow: { 0: '月', 1: '火', 2: '水', 3: '木', 4: '金', 5: '土', 6: '日' },
@@ -272,7 +287,11 @@ var VALUE_MAPS = {
 };
 
 /** `type` はスタッフの区分（社員など）とログの種類で別物。ログだけ変換する。 */
-var VALUE_MAPS_BY_SHEET = { Log: { type: VALUE_MAPS.type } };
+var VALUE_MAPS_BY_SHEET = {
+  Log: { type: VALUE_MAPS.type },
+  // シフト枠は土曜と日曜を分ける（必要人数シートは「土日」でまとめていた）
+  Frames: { day_type: FRAME_DAY_TYPES }
+};
 
 /** 数の単位を変える列。分で持っているものを、シートでは時間で見せる。 */
 var UNIT_COLUMNS = {
@@ -365,6 +384,9 @@ function dropdownsOf(sheetKey) {
     },
     Demand: {
       day_type: jp('day_type')           // 平日 / 土日 / 祝日
+    },
+    Frames: {
+      day_type: ['平日', '土曜', '日曜', '祝日']
     },
     Rules: {
       level: jp('level')                 // 必須 / 注意

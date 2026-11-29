@@ -86,6 +86,12 @@ const mgr = {
     s07: { method: 'month', at: '2026-10-25', source: 'month' }
   },
   demand: input.demand,
+  // シフト枠（昼・夕方・夜 × 平日・土曜・日曜）。行番号は見本なので適当
+  frames: ['weekday', 'sat', 'sun'].flatMap((t, k) => [
+    { name: '昼', dayType: t, start: 600, end: 960, hall: t === 'weekday' ? 2 : 3, kitchen: 2 },
+    { name: '夕方', dayType: t, start: 960, end: 1200, hall: 2, kitchen: 2 },
+    { name: '夜', dayType: t, start: 1200, end: 1440, hall: 1, kitchen: 1 }
+  ]).map((f, i) => ({ row: i + 2, ...f })),
   busy,
   rules: { leader: true, peak3: true, close: true, ng: true, rookie: true },
   ruleLevels: { leader: 'error', peak3: 'error', close: 'error', ng: 'error', rookie: 'warn' },

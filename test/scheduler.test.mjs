@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { generate, checks, sidesOf, isTrainee, endLimitOf, levelOf, needAt, needsHelp, isCapable, dayLenOf, ranges } from '../web/js/scheduler.js';
+import { generate, checks, sidesOf, isTrainee, endLimitOf, levelOf, needAt, needsHelp, isCapable, dayLenOf, ranges, framesOf } from '../web/js/scheduler.js';
 import { buildInput, buildInput30, DAYS, SLOTS, GRID, CLOSE_MIN, TYPE_END_LIMIT } from './fixtures.mjs';
 
 const byId = (input, id) => input.staff.find(s => s.id === id);
@@ -363,4 +363,121 @@ test('時間帯の文字は、30分の半端があれば「10:30〜12時」の�
   const slots = [600, 630, 660, 690, 720];
   assert.equal(ranges([false, true, true, true, false], slots, 30), '10:30〜12時');
   assert.equal(ranges([true, true, false, false, false], [600, 660, 720, 780, 840], 60), '10〜12時');
+});
+
+/* ---------- シフト枠（2026-11-29） ---------- */
+
+// 10〜24時の店に、昼・夕方・夜の枠（平日・土曜・日曜）
+const FRAMES = ['weekday', 'sat', 'sun'].flatMap(t => [
+  { name: '昼', dayType: t, start: 600, end: 960, hall: 2, kitchen: 2 },
+  { name: '夕方', dayType: t, start: 960, end: 1200, hall: 2, kitchen: 2 },
+  { name: '夜', dayType: t, start: 1200, end: 1440, hall: 1, kitchen: 1 }
+]);
+const withFrames = (o = {}) => buildInput({ frames: FRAMES, ...o });
+const frameOf = (input, x) => framesOf(input, DAYS.find(d => d.date === x.date))
+  .find(f => f.start <= x.start && x.end <= f.end);
+
+test('シフト枠：配置され、どれも1つの枠の中・希望の中・上限内', () => {
+  const input = withFrames();
+  const out = generate(input);
+  assert.ok(out.length > 30, `配置が少なすぎる: ${out.length}件`);
+  const used = {};
+  for (const x of out) {
+    assert.ok(frameOf(input, x), `${x.staffId} ${x.date} ${x.start}-${x.end} がどの枠にも収まらない`);
+    const r = input.requests[x.staffId][x.date];
+    assert.ok(r && x.start >= r.start && x.end <= r.end, `${x.staffId} ${x.date} が希望の外`);
+    used[x.staffId] = (used[x.staffId] || 0) + (x.end - x.start);
+  }
+  for (const [id, min] of Object.entries(used)) assert.ok(min <= byId(input, id).capMin, `${id} が上限超過`);
+});
+
+test('シフト枠：1日1枠まで・高校生は22時まで・ラストは締めができる人だけ', () => {
+  const input = withFrames();
+  const seen = new Set();
+  for (const x of generate(input)) {
+    const k = x.date + '/' + x.staffId;
+    assert.ok(!seen.has(k), `${k} が1日に2枠`); seen.add(k);
+    const s = byId(input, x.staffId);
+    if (s.type === '高校生') assert.ok(x.end <= 22 * 60);
+    if (x.end === input.closeMin) assert.ok(s.closer, `${x.staffId} ${x.date} は締めができないのにラスト`);
+  }
+});
+
+test('シフト枠：枠をまるごと入れる人が、ベテランから順に入る', () => {
+  const input = withFrames();
+  const d = DAYS[0].date;
+  // 月曜の昼（10〜16時）に、全員がまるごと出られる。昼のホールは2人
+  input.staff.forEach(s => { input.requests[s.id] = { [d]: { start: 600, end: 960 } }; });
+  input.frames = [{ name: '昼', dayType: 'weekday', start: 600, end: 960, hall: 2, kitchen: 0 }];
+  input.staff.forEach(s => { s.dayMax = 480; s.capMin = 2400; });
+  const got = generate(input).filter(x => x.date === d);
+  assert.equal(got.length, 2);
+  const hallLv = input.staff.filter(s => sidesOf(s).includes('hall') && !isTrainee(s)).map(levelOf);
+  const top = Math.max(...hallLv);
+  for (const x of got) {
+    assert.equal(x.start, 600); assert.equal(x.end, 960);
+    assert.equal(levelOf(byId(input, x.staffId)), top, `${x.staffId} はいちばん上のレベルではない`);
+  }
+});
+
+test('シフト枠：まるごと入れる人が足りなければ、一部の人をその時間だけ入れる', () => {
+  const input = withFrames();
+  const d = DAYS[0].date;
+  const hallOnly = input.staff.filter(s => s.duty === 'hall' && !needsHelp(s) && s.type !== '高校生');
+  const a = hallOnly[0], b = hallOnly[1];
+  input.staff.forEach(s => { input.requests[s.id] = {}; s.capMin = 2400; s.dayMin = 120; s.dayMax = 480; });
+  input.requests[a.id][d] = { start: 960, end: 1200 };      // 夕方まるごと
+  input.requests[b.id][d] = { start: 960, end: 1080 };      // 夕方の前半だけ
+  input.frames = [{ name: '夕方', dayType: 'weekday', start: 960, end: 1200, hall: 2, kitchen: 0 }];
+  const got = generate(input).filter(x => x.date === d);
+  assert.deepEqual(got.find(x => x.staffId === a.id) && [got.find(x => x.staffId === a.id).start, got.find(x => x.staffId === a.id).end], [960, 1200]);
+  const xb = got.find(x => x.staffId === b.id);
+  assert.ok(xb, '一部しか出られない人が入っていない');
+  assert.deepEqual([xb.start, xb.end], [960, 1080]);
+});
+
+test('シフト枠：夜の枠（閉店まで）に締めができない人は閉店の1コマ前まで', () => {
+  const input = withFrames();
+  const d = DAYS[0].date;
+  input.staff.forEach(s => { input.requests[s.id] = { [d]: { start: 1200, end: 1440 } }; s.capMin = 2400; s.dayMin = 120; });
+  input.frames = [{ name: '夜', dayType: 'weekday', start: 1200, end: 1440, hall: 3, kitchen: 3 }];
+  const got = generate(input).filter(x => x.date === d);
+  assert.ok(got.some(x => x.end === 1440), '締めができる人が最後まで入っていない');
+  for (const x of got) {
+    if (!byId(input, x.staffId).closer) assert.ok(x.end <= 1440 - input.grid, `${x.staffId} が締めできないのにラスト`);
+  }
+});
+
+test('シフト枠：枠の人数がそのまま必要人数になる（繁忙期は足す）', () => {
+  const input = withFrames({ busy: [{ start: DAYS[0].date, end: DAYS[0].date, hall: 1, kitchen: 0, ranges: [] }] });
+  const i17 = SLOTS.indexOf(17 * 60), i21 = SLOTS.indexOf(21 * 60);
+  assert.equal(needAt(input, DAYS[1], 'hall', i17), 2);      // 火曜 夕方
+  assert.equal(needAt(input, DAYS[1], 'hall', i21), 1);      // 火曜 夜
+  assert.equal(needAt(input, DAYS[0], 'hall', i21), 2);      // 月曜は繁忙期で +1
+});
+
+test('シフト枠：祝日の枠が無ければ日曜の枠を使う', () => {
+  const input = withFrames();
+  const hol = { ...DAYS[2], dayType: 'holiday' };
+  assert.deepEqual(framesOf(input, hol).map(f => f.dayType), ['sun', 'sun', 'sun']);
+  assert.deepEqual(framesOf(input, DAYS[5]).map(f => f.dayType), ['sat', 'sat', 'sat']);
+});
+
+test('シフト枠：閉店までの枠を先に埋める（夜まで出られる締めの人を夕方で使い切らない）', () => {
+  const input = withFrames();
+  const d = DAYS[0].date;
+  const vet = input.staff.find(s => s.closer && levelOf(s) === 3 && sidesOf(s).includes('hall') && s.type !== '高校生');
+  const other = input.staff.find(s => !s.closer && !needsHelp(s) && sidesOf(s).includes('hall') && s.type !== '高校生');
+  input.staff.forEach(s => { input.requests[s.id] = {}; s.capMin = 2400; s.dayMin = 120; s.dayMax = 480; });
+  input.requests[vet.id][d] = { start: 960, end: 1440 };       // 夕方も夜も出られるベテラン（締めができる）
+  input.requests[other.id][d] = { start: 960, end: 1440 };     // 締めができない人
+  input.frames = [
+    { name: '夕方', dayType: 'weekday', start: 960, end: 1200, hall: 1, kitchen: 0 },
+    { name: '夜', dayType: 'weekday', start: 1200, end: 1440, hall: 1, kitchen: 0 }
+  ];
+  const got = generate(input).filter(x => x.date === d);
+  const v = got.find(x => x.staffId === vet.id);
+  assert.ok(v && v.end === 1440, '締めができるベテランが夜（閉店まで）に入っていない');
+  const o = got.find(x => x.staffId === other.id);
+  assert.ok(o && o.start === 960 && o.end === 1200, '締めができない人が夕方に入っていない');
 });

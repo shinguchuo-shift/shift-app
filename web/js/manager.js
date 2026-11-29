@@ -4,9 +4,9 @@
  * データは mgr.load で一度に取り、自動作成はこのブラウザで動かす（GAS の時間を使わない）。
  */
 
-import { call, callRetry, ApiError, isMock } from './api.js?v=5';
+import { call, callRetry, ApiError, isMock } from './api.js?v=6';
 import * as liffAuth from './liff-auth.js?v=1';
-import { generate, checksAll, sidesOf, isTrainee, endLimitOf, levelOf, needAt, busyOn, LEVEL_LABEL, dayLenOf, needsHelp } from './scheduler.js?v=6';
+import { generate, checksAll, sidesOf, isTrainee, endLimitOf, levelOf, needAt, busyOn, LEVEL_LABEL, dayLenOf, needsHelp } from './scheduler.js?v=8';
 
 const $ = id => document.getElementById(id);
 
@@ -177,7 +177,7 @@ function schedulerInput() {
   return {
     days: D.days, slots: D.slots, grid: D.settings.grid,
     staff: D.staff, requests: D.requests,
-    demand: D.demand, busy: D.busy || [], peaks: D.settings.peaks,
+    demand: D.demand, frames: D.frames || [], busy: D.busy || [], peaks: D.settings.peaks,
     weekendPeakBoost: D.settings.weekendPeakBoost,
     rules: D.rules, ruleLevels: D.ruleLevels,
     minLen: D.settings.minLen, maxLen: D.settings.maxLen,
@@ -488,6 +488,8 @@ function openBarPanel(i) {
   const day = D.days.find(d => d.date === s.date);
   const req = requestOf(s.staffId, s.date);
   const { openMin, closeMin, grid } = D.settings;
+  // ラスト（閉店まで）は締め作業ができる人だけ。できない人は閉店の1コマ前までしか選べない
+  const lastEnd = who.closer ? closeMin : closeMin - grid;
 
   const can = sidesOf(who);
   const sideBtns = ['hall', 'kitchen'].map(x =>
@@ -497,8 +499,8 @@ function openBarPanel(i) {
   openPanel(`${who.name}　${day.label}（${day.wd}）`, `
     <p class="lead">${req ? `希望：${hm(req.start)}〜${hm(req.end)}` : '<b class="warn">この日は希望を出していません</b>'}</p>
     <div class="frow">
-      <label>開始<select id="pStart">${timeOptions(openMin, closeMin - grid, s.start)}</select></label>
-      <label>終了<select id="pEnd">${timeOptions(openMin + grid, closeMin, s.end)}</select></label>
+      <label>開始<select id="pStart">${timeOptions(openMin, lastEnd - grid, Math.min(s.start, lastEnd - grid))}</select></label>
+      <label>終了<select id="pEnd">${timeOptions(openMin + grid, lastEnd, Math.min(s.end, lastEnd))}</select></label>
     </div>
     <div class="frow">${sideBtns}</div>
     <p class="lead" id="pWarn"></p>
@@ -561,6 +563,8 @@ function openAddPanel(date, min) {
 
   const list = D.staff
     .filter(s => !already.has(s.id) && sidesOf(s).length)
+    // 閉店の1コマ前から入れると必ずラストになるので、締め作業ができる人だけ
+    .filter(s => s.closer || min < D.settings.closeMin - D.settings.grid)
     .map(s => ({ s, rank: rank(s) }))
     .filter(x => showAll || x.rank === 0)
     .sort((a, b) => a.rank - b.rank
@@ -595,8 +599,10 @@ function openAddPanel(date, min) {
     const r = requestOf(s.id, date);
     let end = min + dayLenOf(s, schedulerInput()).min;      // その人の1日の勤務時間（最短）
     if (r && r.end < end) end = r.end;                       // 希望の終わりを越えない
-    if (end > D.settings.closeMin) end = D.settings.closeMin; // 閉店を越えない
-    if (end <= min) end = Math.min(min + D.settings.grid, D.settings.closeMin);
+    // 閉店を越えない。締め作業ができない人はラストに入れない（閉店の1コマ前まで）
+    const lastEnd = s.closer ? D.settings.closeMin : D.settings.closeMin - D.settings.grid;
+    if (end > lastEnd) end = lastEnd;
+    if (end <= min) end = Math.min(min + D.settings.grid, lastEnd);
 
     // 入れる側：その時間に足りていない側を優先
     const gap = side => {
@@ -755,7 +761,102 @@ function checkList(checks) {
 
 /* ---------- ③ 自動作成 ---------- */
 
+/* シフト枠（朝・昼・夕方・夜など）。2026-11-29 オーナー要望で必要人数の表から置き換え */
+const FRAME_TYPES = [['weekday', '平日'], ['sat', '土曜'], ['sun', '日曜'], ['holiday', '祝日']];
+const FRAME_FALLBACK_TEXT = { sat: '日曜', sun: '土曜', holiday: '日曜（無ければ土曜）' };
+let frameDraft = null;    // 画面で直している途中の枠
+
+function framesCard() {
+  if (!frameDraft) frameDraft = (D.frames || []).map(f => ({ ...f }));
+  const { openMin, closeMin, grid } = D.settings;
+  const num = (i, side, v) => `<input class="fr-n" type="number" min="0" max="20" inputmode="numeric"
+      data-i="${i}" data-k="${side}" value="${Number(v) || 0}">`;
+  const groups = FRAME_TYPES.map(([t, label]) => {
+    const rows = frameDraft.map((f, i) => ({ f, i })).filter(x => x.f.dayType === t)
+      .sort((a, b) => a.f.start - b.f.start);
+    const body = rows.map(({ f, i }) => `<tr>
+        <td><input class="fr-name" data-i="${i}" maxlength="20" value="${esc(f.name)}"></td>
+        <td><select class="fr-t" data-i="${i}" data-k="start">${timeOptions(openMin, closeMin - grid, f.start)}</select></td>
+        <td><select class="fr-t" data-i="${i}" data-k="end">${timeOptions(openMin + grid, closeMin, f.end)}</select></td>
+        <td>${num(i, 'hall', f.hall)}</td><td>${num(i, 'kitchen', f.kitchen)}</td>
+      </tr>`).join('');
+    return `<h3 class="fr-h">${label}</h3>
+      ${rows.length ? `<div class="sheet"><table class="wk fr">
+        <tr><th class="hr">枠名</th><th class="hr">開始</th><th class="hr">終了</th><th class="hr">ホール</th><th class="hr">キッチン</th></tr>
+        ${body}</table></div>`
+        : `<p class="lead">枠がありません。${FRAME_FALLBACK_TEXT[t] ? FRAME_FALLBACK_TEXT[t] + 'の枠を使います。' : ''}</p>`}
+      <button class="btn sm ghost fr-add" data-t="${t}">＋${label}の枠を足す</button>`;
+  }).join('');
+  return `
+    <div class="card">
+      <h2>シフト枠</h2>
+      <p class="lead">枠ごとの人数。自動作成は、枠をまるごと出られる人をベテランから順に入れ、足りない枠だけ一部の人で埋めます（1日1枠）。
+        「シフト枠を保存」を押すと、スプレッドシートの「シフト枠」シートにも入ります。使わない枠は人数を0にしてください。</p>
+      ${groups}
+      <div class="acts" style="margin-top:10px">
+        <button class="btn" id="saveFrames" disabled>シフト枠を保存</button>
+        <span class="lead" id="frameMsg"></span>
+      </div>
+    </div>`;
+}
+
+function wireFrames() {
+  const dirtyMsg = () => { $('saveFrames').disabled = false; $('frameMsg').textContent = '保存していない変更があります'; };
+  document.querySelectorAll('.fr-name').forEach(el => el.oninput = () => { frameDraft[el.dataset.i].name = el.value; dirtyMsg(); });
+  document.querySelectorAll('.fr-t').forEach(el => el.onchange = () => { frameDraft[el.dataset.i][el.dataset.k] = Number(el.value); dirtyMsg(); });
+  document.querySelectorAll('.fr-n').forEach(el => el.oninput = () => { frameDraft[el.dataset.i][el.dataset.k] = el.value; dirtyMsg(); });
+  document.querySelectorAll('.fr-add').forEach(el => el.onclick = () => {
+    const same = frameDraft.filter(f => f.dayType === el.dataset.t);
+    const start = same.length ? Math.min(Math.max(...same.map(f => f.end)), D.settings.closeMin - D.settings.grid) : D.settings.openMin;
+    frameDraft.push({ name: '新しい枠', dayType: el.dataset.t, start, end: Math.min(start + 180, D.settings.closeMin), hall: 1, kitchen: 1 });
+    const keep = window.scrollY;
+    renderAuto();
+    window.scrollTo(0, keep);
+    dirtyMsg();
+  });
+  $('saveFrames').onclick = saveFrames;
+}
+
+/** シフト枠を保存する（画面 → スプレッドシート）。 */
+async function saveFrames() {
+  const btn = $('saveFrames');
+  let bad = '';
+  document.querySelectorAll('.fr-n').forEach(el => el.classList.remove('bad'));
+  frameDraft.forEach((f, i) => {
+    for (const k of ['hall', 'kitchen']) {
+      const v = Number(f[k]);
+      if (String(f[k]).trim() === '' || !Number.isInteger(v) || v < 0 || v > 20) {
+        bad = '人数は0〜20の数字で入れてください';
+        const el = document.querySelector(`.fr-n[data-i="${i}"][data-k="${k}"]`);
+        if (el) el.classList.add('bad');
+      }
+    }
+    if (f.end <= f.start) bad = bad || `「${f.name}」の終了が開始より前です`;
+  });
+  if (bad) { $('frameMsg').textContent = bad; return; }
+
+  btn.disabled = true;
+  $('frameMsg').textContent = '保存しています…';
+  try {
+    const r = await callRetry('mgr.saveFrames', {
+      frames: frameDraft.map(f => ({ ...f, hall: Number(f.hall), kitchen: Number(f.kitchen) }))
+    }, auth());
+    D.frames = r.frames;
+    frameDraft = null;
+    stale = shifts.length > 0;             // 叩き台を作り直すと新しい枠で組める
+    const keep = window.scrollY;
+    renderAuto();
+    window.scrollTo(0, keep);
+    $('frameMsg').textContent = '保存しました。叩き台を作り直すと、新しい枠で組みます。';
+    toast('シフト枠を保存しました');
+  } catch (err) {
+    btn.disabled = false;
+    $('frameMsg').textContent = '保存できませんでした：' + err.message;
+  }
+}
+
 function renderAuto() {
+  const useFrames = (D.frames || []).length > 0;
   const hol = D.demand.holiday || D.demand.weekend;
   const tables = { weekday: D.demand.weekday, weekend: D.demand.weekend, holiday: hol };
   const cell = (dt, side, i) => `<td><input class="dm" type="number" min="0" max="20" inputmode="numeric"
@@ -786,8 +887,11 @@ function renderAuto() {
       <div id="result"></div>
     </div>
 
-    <div class="card">
+    ${useFrames ? framesCard() : ''}
+    <div class="card"${useFrames ? ' hidden' : ''}>
       <h2>必要人数</h2>
+      <p class="lead"><b class="warn">「シフト枠」シートがまだありません。</b>スプレッドシートのメニュー「シフトアプリ」→
+        「アプリの更新に合わせてシートを直す」を押すと作られ、自動作成は枠で組むようになります。</p>
       <p class="lead">時間帯ごとの人数。数字を直して「必要人数を保存」を押すと、スプレッドシートにも入ります。
         土日・祝日のピーク帯は自動で +${D.settings.weekendPeakBoost}人します。</p>
       <div class="sheet"><table class="wk">
@@ -800,15 +904,19 @@ function renderAuto() {
         <button class="btn" id="saveDemand" disabled>必要人数を保存</button>
         <span class="lead" id="demandMsg"></span>
       </div>
-      <p class="lead" style="margin-top:9px">この週の祝日：${hols.length ? hols.join('、') : 'なし'}
+    </div>
+
+    <div class="card">
+      <h2>祝日と1日の勤務時間</h2>
+      <p class="lead">この週の祝日：${hols.length ? hols.join('、') : 'なし'}
         <small>（祝日は「祝日」シートで足したり消したりできます）</small></p>
       <p class="lead" style="margin-top:9px">1日の勤務時間：${lhText || `${D.settings.minLen / 60}〜${D.settings.maxLen / 60}時間`}
-        <small>（レベルごとの時間は「設定」シート、人ごとの時間は「スタッフ」シートの「1日の勤務時間」で）</small></p>
+        <small>（レベルごとの時間は「設定」シート、人ごとの時間は「スタッフ」シートの「1日の最短・最長」で）</small></p>
     </div>
 
     <div class="card">
       <h2>繁忙期</h2>
-      <p class="lead">期間中は、上の人数に足して作ります。スプレッドシートの「繁忙期」シートに
+      <p class="lead">期間中は、${useFrames ? 'その時間に掛かる枠' : '上'}の人数に足して作ります。スプレッドシートの「繁忙期」シートに
         名前・開始日・終了日・増やす人数・時間帯（例：11-14,17-20。空なら一日中）を書きます。</p>
       ${busyList ? `<ul class="busylist">${busyList}</ul>` : '<p class="lead">登録されている繁忙期はありません。</p>'}
     </div>`;
@@ -819,6 +927,7 @@ function renderAuto() {
     $('demandMsg').textContent = '保存していない変更があります';
   });
   $('saveDemand').onclick = saveDemand;
+  if (useFrames) wireFrames();
 
   $('gen').onclick = () => {
     const btn = $('gen');
@@ -865,6 +974,10 @@ function runGenerate() {
   const t0 = performance.now();
   shifts = generate(schedulerInput()).map(s => ({ ...s, source: 'auto' }));
   stale = false;
+  dirty = true;
+  // 叩き台はその場で保存する（閉じても残るように。2026-11-29 オーナー要望）。
+  // スタッフに見えるのは確定した週だけ。確定済みの週は勝手に書き換えず、保存ボタンに任せる
+  if (D.period.status !== 'published') saveShifts();
   return Math.round(performance.now() - t0);
 }
 

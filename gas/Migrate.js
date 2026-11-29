@@ -83,6 +83,12 @@ function migrateV2() {
     done.push('繁忙期シートを作りました（空。期間と増やす人数を書いてください）');
   }
 
+  // 4b. シフト枠シート（2026-11-29）。はじめの人数は今の必要人数シートから拾う（あとで店長が直す）
+  if (!ss.getSheetByName(tabOf('Frames'))) {
+    writeTable('Frames', defaultFrameRows_(readTable('Demand'), readSettings()));
+    done.push('シフト枠シートを作りました（朝・昼・夕方・夜。人数は今の必要人数から入れたので、時間と人数を直してください）');
+  }
+
   // 5. ルールの説明文
   var rulesSh = ss.getSheetByName(tabOf('Rules'));
   if (rulesSh) {
@@ -320,4 +326,36 @@ function migrateTo30_() {
     done.push('必要人数：30分の行を足しました（' + add.length + '行。はじめは前の時刻と同じ人数）');
   }
   return done;
+}
+
+/**
+ * シフト枠シートのはじめの行。朝・昼・夕方・夜 × 平日・土曜・日曜・祝日。
+ * 人数は、今の必要人数シートでその時間帯にいちばん多く要る人数にする。
+ * 【仮置き】枠の時間は店に未確認（docs/06 #25）。店長に直してもらう前提。
+ * @param {Array<Object>} demand readTable('Demand') の結果
+ * @param {Object} st 設定（open_min / close_min / grid_min）
+ */
+function defaultFrameRows_(demand, st) {
+  var open = Number(st.open_min) || 480, close = Number(st.close_min) || 1440;
+  var grid = Number(st.grid_min) || 60;
+  var spans = [['朝', 480, 660], ['昼', 660, 1020], ['夕方', 1020, 1200], ['夜', 1200, 1440]];
+  var src = { weekday: 'weekday', sat: 'weekend', sun: 'weekend', holiday: 'holiday' };
+  var rows = [];
+  ['weekday', 'sat', 'sun', 'holiday'].forEach(function (ft) {
+    var list = demand.filter(function (r) { return r.day_type === src[ft]; });
+    if (!list.length && ft === 'holiday') list = demand.filter(function (r) { return r.day_type === 'weekend'; });
+    list.sort(function (a, b) { return Number(a.start_min) - Number(b.start_min); });
+    spans.forEach(function (sp) {
+      var a = Math.max(sp[1], open), b = Math.min(sp[2], close);
+      if (a >= b) return;
+      var hall = 0, kitchen = 0;
+      for (var m = a; m < b; m += grid) {
+        var hit = null;
+        list.forEach(function (r) { if (Number(r.start_min) <= m) hit = r; });
+        if (hit) { hall = Math.max(hall, Number(hit.hall) || 0); kitchen = Math.max(kitchen, Number(hit.kitchen) || 0); }
+      }
+      rows.push([sp[0], ft, a, b, hall || 1, kitchen || 1]);
+    });
+  });
+  return rows;
 }

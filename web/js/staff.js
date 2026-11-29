@@ -8,7 +8,7 @@
  * ②の初期値は「いつもの勤務」ではなく **①で出した暫定**。ここがこの店のやり方の肝。
  */
 
-import { call, callRetry, ApiError, isMock } from './api.js?v=5';
+import { call, callRetry, ApiError, isMock } from './api.js?v=6';
 import * as liffAuth from './liff-auth.js?v=1';
 
 const $ = id => document.getElementById(id);

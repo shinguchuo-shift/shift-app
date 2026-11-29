@@ -128,6 +128,9 @@ function setupSampleData() {
   });
   writeTable('Demand', demandRows);
 
+  // --- シフト枠（自動作成はこちらを使う。人数は必要人数の見本から） ---
+  writeTable('Frames', defaultFrameRows_(readTable('Demand'), readSettings()));
+
   // --- Rules ---
   writeTable('Rules', [
     ['leader', true, 'error', '営業中は毎時間、時間帯責任者を1人以上'],

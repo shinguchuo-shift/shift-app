@@ -14,7 +14,7 @@
 /** 書き込みを伴う action。ここに入れたものだけロックする。 */
 var WRITE_ACTIONS = {
   'me.link': true, 'me.submit': true,
-  'mgr.saveShifts': true, 'mgr.saveRules': true, 'mgr.saveDemand': true,
+  'mgr.saveShifts': true, 'mgr.saveRules': true, 'mgr.saveDemand': true, 'mgr.saveFrames': true,
   'mgr.saveStaff': true, 'mgr.saveUsual': true, 'mgr.saveNote': true,
   'mgr.openPeriod': true, 'mgr.setStatus': true, 'mgr.publish': true
 };
@@ -66,6 +66,7 @@ function route(action, req) {
     case 'mgr.saveRules':   return mgrSaveRules(req, p);
     case 'mgr.saveNote':    return mgrSaveNote(req, p);
     case 'mgr.saveDemand':  return mgrSaveDemand(req, p);
+    case 'mgr.saveFrames':  return mgrSaveFrames(req, p);
     case 'mgr.openPeriod':  return mgrOpenPeriod(req, p);
     case 'mgr.setStatus':   return mgrSetStatus(req, p);
     case 'mgr.publish':     return mgrPublish(req, p);

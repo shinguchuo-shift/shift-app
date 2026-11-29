@@ -8,9 +8,11 @@ function mgrLoad(req, p) {
   var _t0 = Date.now();
   // この画面で要るシートを、通信1回でまとめて読む。
   // 1枚ずつ読むと10枚で3秒ほどかかる（docs/03「速さについて」）。
+  // シフト枠は移行前だと無い。無いシートを混ぜると batchGet が丸ごと失敗するので、あるときだけ足す
+  var hasFrames = !!book().getSheetByName(tabOf('Frames'));
   prefetchTables(['Settings', 'Staff', 'Periods',
                   'Submissions', 'Requests', 'Demand', 'Rules', 'Shifts', 'DayNotes',
-                  'Holidays', 'BusyPeriods']);
+                  'Holidays', 'BusyPeriods'].concat(hasFrames ? ['Frames'] : []));
 
   requireManager(req);
 
@@ -154,6 +156,9 @@ function mgrLoad(req, p) {
   // 祝日の行がまだ無いシートでは、土日の表を使う
   demand.holiday = tableOf('holiday') || demand.weekend;
 
+  // シフト枠（朝・昼・夕方・夜など）。行があれば、自動作成と人数の計算はこちらを使う
+  var frames = readFrames_();
+
   // 祝日（日付 → 名前）
   var holidays = {};
   readTable('Holidays').forEach(function (r) {
@@ -250,11 +255,73 @@ function mgrLoad(req, p) {
     }),
     days: days, slots: slots,
     staff: staff, requests: requests, submissions: submissions,
-    demand: demand, busy: busy, rules: rules, ruleLevels: ruleLevels, ruleLabels: ruleLabels,
+    demand: demand, frames: frames, busy: busy, rules: rules, ruleLevels: ruleLevels, ruleLabels: ruleLabels,
     shifts: shifts, notes: notes,
     // 開発中の切り分け用。Phase 3 で消す
     _debug: { serverMs: Date.now() - _t0, prefetch: _lastPrefetch }
   };
+}
+
+/** シフト枠シートを画面用の形で読む。曜日区分か時刻が読めない行は飛ばす。 */
+function readFrames_() {
+  return readTable('Frames', function (r) {
+    return r.day_type !== '' && FRAME_DAY_TYPES[r.day_type] !== undefined
+      && isFinite(Number(r.start_min)) && isFinite(Number(r.end_min)) && Number(r.end_min) > Number(r.start_min);
+  }).map(function (r) {
+    return {
+      row: r._row, name: String(r.name || ''), dayType: r.day_type,
+      start: Number(r.start_min), end: Number(r.end_min),
+      hall: Math.max(0, Number(r.hall) || 0), kitchen: Math.max(0, Number(r.kitchen) || 0)
+    };
+  });
+}
+
+/**
+ * シフト枠を保存する（店長画面 → シフト枠シート）。
+ * シートは書き直さない。今ある行は変わったセルだけ直し、新しい枠は下に足す。行は消さない（人数0で使わない）。
+ * @param {{frames: Array<{row?,name,dayType,start,end,hall,kitchen}>}} p
+ */
+function mgrSaveFrames(req, p) {
+  requireManager(req);
+  var st = readSettings();
+  var open = Number(st.open_min) || 480, close = Number(st.close_min) || 1440;
+
+  var sh = sheetOf('Frames');
+  if (sh.getLastRow() < 1) throw apiError('badSheet', 'シフト枠シートがありません。メニュー「アプリの更新に合わせてシートを直す」を先に実行してください');
+  var header = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) { return String(h).trim(); });
+  var colOf = function (k) { return header.indexOf(headerOf('Frames')[keysOf('Frames').indexOf(k)]) + 1; };
+  var keys = ['name', 'day_type', 'start_min', 'end_min', 'hall', 'kitchen'];
+  keys.forEach(function (k) { if (!colOf(k)) throw apiError('badSheet', 'シフト枠シートの見出しが見つかりません：' + headerOf('Frames')[keysOf('Frames').indexOf(k)]); });
+
+  var have = {};
+  readTable('Frames').forEach(function (r) { have[r._row] = r; });
+
+  var add = [], changed = 0;
+  (p.frames || []).forEach(function (f) {
+    var v = {
+      name: String(f.name || '').slice(0, 20),
+      day_type: FRAME_DAY_TYPES[f.dayType] !== undefined ? f.dayType : 'weekday',
+      start_min: Math.round(Number(f.start)), end_min: Math.round(Number(f.end)),
+      hall: Math.max(0, Math.round(Number(f.hall) || 0)),
+      kitchen: Math.max(0, Math.round(Number(f.kitchen) || 0))
+    };
+    if (!(v.start_min >= open && v.end_min <= close && v.end_min > v.start_min)) {
+      throw apiError('badFrame', '枠「' + v.name + '」の時間が営業時間の外か、終わりが始まりより前です');
+    }
+    var old = f.row ? have[f.row] : null;
+    if (!old) { add.push(v); return; }
+    keys.forEach(function (k) {
+      if (String(old[k]) === String(v[k])) return;
+      var c = sh.getRange(old._row, colOf(k));
+      if (k === 'start_min' || k === 'end_min' || k === 'day_type') c.setNumberFormat('@');
+      c.setValue(toSheetValue('Frames', k, v[k]));
+      changed++;
+    });
+  });
+  appendRowsByHeader_('Frames', add);
+  invalidateTable('Frames');
+  // 足した行の行番号を画面に返す（返さないと、もう一度保存したとき同じ枠がまた足される）
+  return { changed: changed, added: add.length, frames: readFrames_() };
 }
 
 /** 叩き台・手直し結果を丸ごと保存する。 */
