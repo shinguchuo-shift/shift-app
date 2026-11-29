@@ -365,13 +365,19 @@ function mgrSaveShifts(req, p) {
   // 対象週以外の行は残す
   var keep = readTable('Shifts', function (r) { return dateKey_(r.period_id) !== want; });
   var head = keysOf('Shifts');
-  var rows = keep.map(function (r) { return head.map(function (k) { return r[k]; }); });
+  // 期間IDと日付は、シリアル値（46327 など）で読めていても文字の '2026-11-02' に戻してから書く
+  var rows = keep.map(function (r) {
+    return head.map(function (k) {
+      return (k === 'period_id' || k === 'date') ? dateKey_(r[k]) : r[k];
+    });
+  });
 
   var at = new Date();
   (p.shifts || []).forEach(function (s) {
-    rows.push([want, s.date, s.staffId, s.side, s.start, s.end, s.source || 'auto', at]);
+    rows.push([want, dateKey_(s.date), s.staffId, s.side, s.start, s.end, s.source || 'auto', at]);
   });
-  writeTable('Shifts', head, rows);
+  // writeTable は (シート, 中身) の2つ。以前は見出しも渡していて、保存が毎回エラーになっていた（2026-11-29 修正）
+  writeTable('Shifts', rows);
 
   // revision を進める
   var col = keysOf('Periods').indexOf('revision') + 1;
