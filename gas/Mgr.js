@@ -278,8 +278,10 @@ function readFrames_() {
 
 /**
  * シフト枠を保存する（店長画面 → シフト枠シート）。
- * シートは書き直さない。今ある行は変わったセルだけ直し、新しい枠は下に足す。行は消さない（人数0で使わない）。
- * @param {{frames: Array<{row?,name,dayType,start,end,hall,kitchen}>}} p
+ * シートは書き直さない。今ある行は変わったセルだけ直し、新しい枠は下に足し、消した枠は行ごと消す。
+ * 画面を開いたあとにシートの行がずれていたら（別の端末で消した・並べ替えた）、違う行を直したり消したりしないよう止める。
+ * @param {{frames: Array<{row?,orig?,name,dayType,start,end,hall,kitchen}>, deleted: Array<{row,orig}>}} p
+ *   orig は画面を開いたときの {name, dayType, start, end}。シートの行がまだそのままかを確かめるのに使う
  */
 function mgrSaveFrames(req, p) {
   requireManager(req);
@@ -295,6 +297,21 @@ function mgrSaveFrames(req, p) {
 
   var have = {};
   readTable('Frames').forEach(function (r) { have[r._row] = r; });
+
+  // その行が、画面を開いたときと同じ枠か
+  var same = function (row, o) {
+    var r = have[row];
+    return !!(r && o && String(r.name) === String(o.name) && r.day_type === o.dayType
+      && Number(r.start_min) === Number(o.start) && Number(r.end_min) === Number(o.end));
+  };
+  var moved = function () {
+    return apiError('conflict', 'シフト枠シートが別の所で変わっています。画面を読み込み直してから、もう一度直してください');
+  };
+
+  // 先に全部確かめてから書く（途中で止まって半分だけ直る、を避ける）
+  var dels = (p.deleted || []).filter(function (d) { return d && d.row; });
+  dels.forEach(function (d) { if (!same(d.row, d.orig)) throw moved(); });
+  (p.frames || []).forEach(function (f) { if (f.row && f.orig && !same(f.row, f.orig)) throw moved(); });
 
   var add = [], changed = 0;
   (p.frames || []).forEach(function (f) {
@@ -318,10 +335,15 @@ function mgrSaveFrames(req, p) {
       changed++;
     });
   });
+  // 消すのは下の行から（上から消すと、その下の行番号がずれる）
+  dels.map(function (d) { return Number(d.row); })
+    .filter(function (r, i, a) { return r > 1 && a.indexOf(r) === i; })
+    .sort(function (a, b) { return b - a; })
+    .forEach(function (r) { sh.deleteRow(r); });
   appendRowsByHeader_('Frames', add);
   invalidateTable('Frames');
   // 足した行の行番号を画面に返す（返さないと、もう一度保存したとき同じ枠がまた足される）
-  return { changed: changed, added: add.length, frames: readFrames_() };
+  return { changed: changed, added: add.length, deleted: dels.length, frames: readFrames_() };
 }
 
 /** 叩き台・手直し結果を丸ごと保存する。 */

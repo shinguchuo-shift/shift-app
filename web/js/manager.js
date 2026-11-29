@@ -4,7 +4,7 @@
  * データは mgr.load で一度に取り、自動作成はこのブラウザで動かす（GAS の時間を使わない）。
  */
 
-import { call, callRetry, ApiError, isMock } from './api.js?v=6';
+import { call, callRetry, ApiError, isMock } from './api.js?v=7';
 import * as liffAuth from './liff-auth.js?v=1';
 import { generate, checksAll, sidesOf, isTrainee, endLimitOf, levelOf, needAt, busyOn, LEVEL_LABEL, dayLenOf, needsHelp } from './scheduler.js?v=8';
 
@@ -764,25 +764,37 @@ function checkList(checks) {
 /* シフト枠（朝・昼・夕方・夜など）。2026-11-29 オーナー要望で必要人数の表から置き換え */
 const FRAME_TYPES = [['weekday', '平日'], ['sat', '土曜'], ['sun', '日曜'], ['holiday', '祝日']];
 const FRAME_FALLBACK_TEXT = { sat: '日曜', sun: '土曜', holiday: '日曜（無ければ土曜）' };
-let frameDraft = null;    // 画面で直している途中の枠
+const FRAME_NAMES = ['朝', '昼', '夕方', '夜'];   // 枠名の選択肢。ほかの名前は「その他」で書く
+let frameDraft = null;    // 画面で直している途中の枠（消した枠は deleted: true で残し、保存のときシートから消す）
 
 function framesCard() {
-  if (!frameDraft) frameDraft = (D.frames || []).map(f => ({ ...f }));
+  // orig は開いたときの中身。保存のとき、シートの行がまだそのままかをGASが確かめる
+  if (!frameDraft) frameDraft = (D.frames || []).map(f => ({
+    ...f, orig: { name: f.name, dayType: f.dayType, start: f.start, end: f.end }
+  }));
   const { openMin, closeMin, grid } = D.settings;
   const num = (i, side, v) => `<input class="fr-n" type="number" min="0" max="20" inputmode="numeric"
       data-i="${i}" data-k="${side}" value="${Number(v) || 0}">`;
   const groups = FRAME_TYPES.map(([t, label]) => {
-    const rows = frameDraft.map((f, i) => ({ f, i })).filter(x => x.f.dayType === t)
+    const rows = frameDraft.map((f, i) => ({ f, i })).filter(x => x.f.dayType === t && !x.f.deleted)
       .sort((a, b) => a.f.start - b.f.start);
+    const nameCell = (f, i) => {
+      const other = f.other || !FRAME_NAMES.includes(f.name);
+      return `<select class="fr-sel" data-i="${i}">
+          ${FRAME_NAMES.map(n => `<option${!other && n === f.name ? ' selected' : ''}>${n}</option>`).join('')}
+          <option value="" ${other ? 'selected' : ''}>その他</option>
+        </select>${other ? `<input class="fr-name" data-i="${i}" maxlength="20" placeholder="枠名" value="${esc(f.name)}">` : ''}`;
+    };
     const body = rows.map(({ f, i }) => `<tr>
-        <td><input class="fr-name" data-i="${i}" maxlength="20" value="${esc(f.name)}"></td>
+        <td class="fr-nm">${nameCell(f, i)}</td>
         <td><select class="fr-t" data-i="${i}" data-k="start">${timeOptions(openMin, closeMin - grid, f.start)}</select></td>
         <td><select class="fr-t" data-i="${i}" data-k="end">${timeOptions(openMin + grid, closeMin, f.end)}</select></td>
         <td>${num(i, 'hall', f.hall)}</td><td>${num(i, 'kitchen', f.kitchen)}</td>
+        <td><button class="btn sm ghost danger fr-del" data-i="${i}">消す</button></td>
       </tr>`).join('');
     return `<h3 class="fr-h">${label}</h3>
       ${rows.length ? `<div class="sheet"><table class="wk fr">
-        <tr><th class="hr">枠名</th><th class="hr">開始</th><th class="hr">終了</th><th class="hr">ホール</th><th class="hr">キッチン</th></tr>
+        <tr><th class="hr">枠名</th><th class="hr">開始</th><th class="hr">終了</th><th class="hr">ホール</th><th class="hr">キッチン</th><th class="hr"></th></tr>
         ${body}</table></div>`
         : `<p class="lead">枠がありません。${FRAME_FALLBACK_TEXT[t] ? FRAME_FALLBACK_TEXT[t] + 'の枠を使います。' : ''}</p>`}
       <button class="btn sm ghost fr-add" data-t="${t}">＋${label}の枠を足す</button>`;
@@ -791,7 +803,7 @@ function framesCard() {
     <div class="card">
       <h2>シフト枠</h2>
       <p class="lead">枠ごとの人数。自動作成は、枠をまるごと出られる人をベテランから順に入れ、足りない枠だけ一部の人で埋めます（1日1枠）。
-        「シフト枠を保存」を押すと、スプレッドシートの「シフト枠」シートにも入ります。使わない枠は人数を0にしてください。</p>
+        「シフト枠を保存」を押すと、スプレッドシートの「シフト枠」シートにも入ります（消した枠はシートからも消えます）。</p>
       ${groups}
       <div class="acts" style="margin-top:10px">
         <button class="btn" id="saveFrames" disabled>シフト枠を保存</button>
@@ -802,17 +814,37 @@ function framesCard() {
 
 function wireFrames() {
   const dirtyMsg = () => { $('saveFrames').disabled = false; $('frameMsg').textContent = '保存していない変更があります'; };
+  const redraw = () => { const keep = window.scrollY; renderAuto(); window.scrollTo(0, keep); dirtyMsg(); };
+  document.querySelectorAll('.fr-sel').forEach(el => el.onchange = () => {
+    const f = frameDraft[el.dataset.i];
+    if (el.value) { f.name = el.value; f.other = false; }
+    else { f.other = true; if (FRAME_NAMES.includes(f.name)) f.name = ''; }
+    redraw();
+    if (!el.value) { const inp = document.querySelector(`.fr-name[data-i="${el.dataset.i}"]`); if (inp) inp.focus(); }
+  });
+  document.querySelectorAll('.fr-del').forEach(el => el.onclick = () => {
+    // 押し間違いで消えないよう、2回押しで消す
+    if (el.dataset.ok !== '1') {
+      el.dataset.ok = '1';
+      el.textContent = 'もう一度で消す';
+      setTimeout(() => { if (el.isConnected) { el.dataset.ok = '0'; el.textContent = '消す'; } }, 4000);
+      return;
+    }
+    const i = Number(el.dataset.i);
+    if (frameDraft[i].row) frameDraft[i].deleted = true;   // シートにある枠は、保存のとき行ごと消す
+    else frameDraft.splice(i, 1);                           // まだ保存していない枠は、そのまま無くす
+    redraw();
+  });
   document.querySelectorAll('.fr-name').forEach(el => el.oninput = () => { frameDraft[el.dataset.i].name = el.value; dirtyMsg(); });
   document.querySelectorAll('.fr-t').forEach(el => el.onchange = () => { frameDraft[el.dataset.i][el.dataset.k] = Number(el.value); dirtyMsg(); });
   document.querySelectorAll('.fr-n').forEach(el => el.oninput = () => { frameDraft[el.dataset.i][el.dataset.k] = el.value; dirtyMsg(); });
   document.querySelectorAll('.fr-add').forEach(el => el.onclick = () => {
-    const same = frameDraft.filter(f => f.dayType === el.dataset.t);
+    const same = frameDraft.filter(f => f.dayType === el.dataset.t && !f.deleted);
     const start = same.length ? Math.min(Math.max(...same.map(f => f.end)), D.settings.closeMin - D.settings.grid) : D.settings.openMin;
-    frameDraft.push({ name: '新しい枠', dayType: el.dataset.t, start, end: Math.min(start + 180, D.settings.closeMin), hall: 1, kitchen: 1 });
-    const keep = window.scrollY;
-    renderAuto();
-    window.scrollTo(0, keep);
-    dirtyMsg();
+    // 枠名は、その曜日でまだ使っていない名前から。全部使っていれば「その他」
+    const name = FRAME_NAMES.find(n => !same.some(f => f.name === n)) || '';
+    frameDraft.push({ name, other: !name, dayType: el.dataset.t, start, end: Math.min(start + 180, D.settings.closeMin), hall: 1, kitchen: 1 });
+    redraw();
   });
   $('saveFrames').onclick = saveFrames;
 }
@@ -823,6 +855,8 @@ async function saveFrames() {
   let bad = '';
   document.querySelectorAll('.fr-n').forEach(el => el.classList.remove('bad'));
   frameDraft.forEach((f, i) => {
+    if (f.deleted) return;
+    if (!String(f.name || '').trim()) bad = bad || '「その他」の枠名を入れてください';
     for (const k of ['hall', 'kitchen']) {
       const v = Number(f[k]);
       if (String(f[k]).trim() === '' || !Number.isInteger(v) || v < 0 || v > 20) {
@@ -838,8 +872,13 @@ async function saveFrames() {
   btn.disabled = true;
   $('frameMsg').textContent = '保存しています…';
   try {
+    const live = frameDraft.filter(f => !f.deleted);
     const r = await callRetry('mgr.saveFrames', {
-      frames: frameDraft.map(f => ({ ...f, hall: Number(f.hall), kitchen: Number(f.kitchen) }))
+      frames: live.map(f => ({
+        row: f.row, orig: f.orig, name: String(f.name).trim(), dayType: f.dayType,
+        start: f.start, end: f.end, hall: Number(f.hall), kitchen: Number(f.kitchen)
+      })),
+      deleted: frameDraft.filter(f => f.deleted && f.row).map(f => ({ row: f.row, orig: f.orig }))
     }, auth());
     D.frames = r.frames;
     frameDraft = null;
@@ -848,7 +887,7 @@ async function saveFrames() {
     renderAuto();
     window.scrollTo(0, keep);
     $('frameMsg').textContent = '保存しました。叩き台を作り直すと、新しい枠で組みます。';
-    toast('シフト枠を保存しました');
+    toast(r.deleted ? `シフト枠を保存しました（${r.deleted}件消しました）` : 'シフト枠を保存しました');
   } catch (err) {
     btn.disabled = false;
     $('frameMsg').textContent = '保存できませんでした：' + err.message;

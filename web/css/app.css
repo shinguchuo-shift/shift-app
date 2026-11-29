@@ -287,10 +287,14 @@ table.wk input.dm.bad { border-color: var(--err); background: #fff1f0; }
 .fr-h { font-size: 14px; margin: 14px 0 6px; }
 table.wk.fr input, table.wk.fr select { font: inherit; font-size: 13px; padding: 3px 2px; border: 1px solid var(--line); border-radius: 5px; background: #fff; color: inherit; }
 table.wk.fr { min-width: 0; width: auto; table-layout: auto; }
-table.wk.fr td { padding: 2px 3px; }
-table.wk.fr th.hr { font-size: 11px; padding: 0 4px; }
-table.wk.fr input.fr-name { width: 64px; }
-table.wk.fr input.fr-n { width: 46px; text-align: center; }
+table.wk.fr td { padding: 2px 2px; }
+table.wk.fr th.hr { font-size: 9px; padding: 0 1px; }
+table.wk.fr select.fr-t { width: 60px; }
+table.wk.fr input.fr-name { width: 62px; display: block; margin-top: 3px; }
+table.wk.fr td.fr-nm { text-align: left; }
+table.wk.fr select.fr-sel { width: 58px; }
+table.wk.fr .fr-del { padding: 3px 5px; font-size: 11px; white-space: nowrap; }
+table.wk.fr input.fr-n { width: 32px; text-align: center; }
 table.wk.fr input.bad { border-color: var(--err); background: #fff1f0; }
 .fr-add { margin-top: 6px; }
 
