@@ -8,7 +8,7 @@
  * 使い方： node tools/make-mock.mjs
  */
 import fs from 'node:fs';
-import { generate } from '../web/js/scheduler.js';
+import { generate, generateWithSeats } from '../web/js/scheduler.js';
 import * as F from '../test/fixtures.mjs';
 
 const WD = ['月', '火', '水', '木', '金', '土', '日'];
@@ -56,7 +56,18 @@ const input = F.buildInput30({ busy }, {
   s19: { '2026-11-02': { start: 1110, end: 1410 } }
 });
 const requests = input.requests;
-const shifts = generate(input).map(s => ({ ...s, source: 'auto' }));
+// シフト枠：ホール・キッチンは別のシート（1行＝枠と人数）。行番号は見本なので適当
+const frames = ['weekday', 'sat', 'sun'].flatMap(t => [
+    { name: '朝', dayType: t, start: 480, end: 660, hall: 1, kitchen: 1 },
+    { name: '昼', dayType: t, start: 660, end: 960, hall: t === 'weekday' ? 2 : 3, kitchen: 2 },
+    { name: '夕方', dayType: t, start: 960, end: 1200, hall: 2, kitchen: 2 },
+    { name: '夜', dayType: t, start: 1200, end: 1440, hall: 1, kitchen: 1 }
+  ]).flatMap(f => ['hall', 'kitchen'].map(side => ({
+    side, name: f.name, dayType: f.dayType, start: f.start, end: f.end, count: f[side],
+    hall: side === 'hall' ? f.hall : 0, kitchen: side === 'kitchen' ? f.kitchen : 0
+  }))).map((f, i) => ({ row: i + 2, ...f }));
+// 叩き台：曜日区分の枠を日付ごとの空き枠に広げて当てはめる（入る人がいない枠は空き枠のまま）
+const shifts = generateWithSeats({ ...input, staff, frames, openMin: 480 }).map(s => ({ ...s, source: 'auto' }));
 // 手入力の行の見本：11/4 の夜に1人足した
 shifts.push({ date: '2026-11-04', staffId: 's19', side: 'hall', start: 1140, end: 1320, source: 'added' });
 
@@ -91,16 +102,7 @@ const mgr = {
   },
   demand: input.demand,
   // シフト枠（昼・夕方・夜 × 平日・土曜・日曜）。行番号は見本なので適当
-  // ホール・キッチンは別のシート（1行＝枠と人数）。行番号は見本なので適当
-  frames: ['weekday', 'sat', 'sun'].flatMap(t => [
-    { name: '朝', dayType: t, start: 480, end: 660, hall: 1, kitchen: 1 },
-    { name: '昼', dayType: t, start: 660, end: 960, hall: t === 'weekday' ? 2 : 3, kitchen: 2 },
-    { name: '夕方', dayType: t, start: 960, end: 1200, hall: 2, kitchen: 2 },
-    { name: '夜', dayType: t, start: 1200, end: 1440, hall: 1, kitchen: 1 }
-  ]).flatMap(f => ['hall', 'kitchen'].map(side => ({
-    side, name: f.name, dayType: f.dayType, start: f.start, end: f.end, count: f[side],
-    hall: side === 'hall' ? f.hall : 0, kitchen: side === 'kitchen' ? f.kitchen : 0
-  }))).map((f, i) => ({ row: i + 2, ...f })),
+  frames,
   prevClose: [],
   busy,
   rules: { leader: true, peak3: true, close: true, ng: true, rookie: true, open: true },
@@ -142,7 +144,8 @@ function meFor(sid, { monthOpen, monthSubmitted, weekSubmitted }) {
       days: wDays,
       requests: weekSubmitted ? { ...fromMonth } : {},
       submitted: weekSubmitted, method: weekSubmitted ? 'usual' : null,
-      fromMonth: weekSubmitted ? undefined : fromMonth
+      fromMonth: weekSubmitted ? undefined : fromMonth,
+      monthSubmitted: !weekSubmitted && monthSubmitted
     }
   };
 }
@@ -157,13 +160,13 @@ const weekScene = meFor('s07', { monthOpen: false, monthSubmitted: true, weekSub
 const shiftDate = (d, n) => { const x = new Date(d + 'T00:00:00'); x.setDate(x.getDate() + n); return key(x); };
 function pastWeekFor(sid) {
   const days = daysOf('2026-10-26', '2026-11-01');
-  const confirmed = shifts.filter(x => x.staffId === sid)
+  const confirmed = shifts.filter(x => x.staffId && x.staffId === sid)
     .map(x => ({ date: shiftDate(x.date, -7), start: x.start, end: x.end, side: x.side }))
     .sort((a, b) => a.date < b.date ? -1 : 1);
   const requests = {};
   confirmed.forEach(x => { requests[x.date] = { start: x.start, end: x.end }; });
   // 全員の表（11/2の週の自動作成を1週前にずらした架空のもの）
-  const board = shifts.map(x => {
+  const board = shifts.filter(x => x.staffId).map(x => {
     const s = byId[x.staffId];
     return { date: shiftDate(x.date, -7), start: x.start, end: x.end, side: x.side,
       name: s.name, leader: s.leader, hue: s.colorHue, me: x.staffId === sid };

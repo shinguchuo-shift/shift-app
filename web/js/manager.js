@@ -457,6 +457,7 @@ function renderSheet() {
  *   ?gen=1                 …自動作成を走らせて結果を出す
  *   ?panel=bar&i=0         …バーの編集パネル
  *   ?panel=add&date=2026-11-04&min=1140 …人を入れるパネル
+ *   ?panel=seat&date=2026-11-04          …空き枠のパネル
  *   ?scroll=600            …下にずらす
  */
 function mockScene() {
@@ -465,6 +466,12 @@ function mockScene() {
   if (q.get('gen') === '1') { const ms = runGenerate(); renderResult(ms); }
   if (q.get('panel') === 'bar') openBarPanel(Number(q.get('i') || 0));
   if (q.get('panel') === 'add') openAddPanel(q.get('date'), Number(q.get('min')));
+  // 空き枠のパネル（i を省くと、指定した日の最初の空き枠）
+  if (q.get('panel') === 'seat') {
+    const i = q.get('i') !== null ? Number(q.get('i'))
+      : shifts.findIndex(x => !x.staffId && (!q.get('date') || x.date === q.get('date')));
+    if (i >= 0) openSeatPanel(i);
+  }
   if (q.get('open') === 'checks') document.querySelectorAll('details.chk-day').forEach((d, i) => { if (i === 2) d.open = true; });
   if (q.get('scroll')) window.scrollTo(0, Number(q.get('scroll')));
 }
