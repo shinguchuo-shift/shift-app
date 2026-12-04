@@ -129,7 +129,7 @@ function meLoad(req, p) {
     // 全員の確定シフト（読むだけ）。紙のシフト表と同じ内容なので、名前と時間・ホール/キッチンだけ渡す
     var who = {};
     readTable('Staff').forEach(function (s) { who[s.staff_id] = s; });
-    week.board = readTable('Shifts', function (r) { return String(r.period_id) === week.id; })
+    week.board = readTable('Shifts', function (r) { return String(r.period_id) === week.id && String(r.staff_id || '') !== ''; })
       .map(function (r) {
         var s = who[r.staff_id] || {};
         return {

@@ -57,13 +57,50 @@ export const isCapable = staff => !isTrainee(staff) && levelOf(staff) >= 2;
 /** ベテランか（研修中・半人前と同じ時間に入るよう優先する）。 */
 const isVeteran = staff => !isTrainee(staff) && levelOf(staff) === 3;
 
+/** 1日の上限を決めるときの曜日区分（平日／土日／祝日）。 */
+export const dayKind = day => !day ? 'weekday' : day.dayType === 'holiday' ? 'holiday' : day.dayType === 'weekend' ? 'weekend' : 'weekday';
+
 /**
  * その人の1日の勤務時間（分）。スタッフごとの設定（dayMin/dayMax）が無ければ全体の minLen/maxLen。
+ * day を渡すと、平日・土日・祝日ごとの最長（staff.dayMaxBy）を使う（2026-12-04 オーナー要望）。
+ * 最短が最長より長くなるときは、最短を最長に合わせる（上限を守る）。
  */
-export function dayLenOf(staff, input) {
-  const min = Number(staff.dayMin) || input.minLen;
-  const max = Math.max(min, Number(staff.dayMax) || input.maxLen);
+export function dayLenOf(staff, input, day) {
+  let max = Number(staff.dayMax) || input.maxLen;
+  const by = staff.dayMaxBy && Number(staff.dayMaxBy[dayKind(day)]);
+  if (day && by) max = by;
+  const min = Math.min(Number(staff.dayMin) || input.minLen, max);
   return { min, max };
+}
+
+/**
+ * ファースト（開店から）に入れるか。オープン作業にチェックのある人が1人でもいれば、その人たちだけ。
+ * まだ誰にもチェックが無いうちは、今までどおり誰でも入れる（チェックを付け忘れて朝が空になるのを防ぐ）。
+ */
+export const canOpen = (staff, input) => !!staff.opener || !(input.staff || []).some(x => x.opener);
+
+/** 開店の時刻（営業開始）。 */
+const openOf = input => input.openMin !== undefined ? input.openMin : input.slots[0];
+
+/** その日の前日・翌日の 'YYYY-MM-DD'。 */
+function shiftDate(date, n) {
+  const d = new Date(date + 'T00:00:00');
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * 前日にラスト（閉店まで）の人を、翌日のオープン（開店から）に入れない（2026-12-04 オーナー要望）。
+ * list は {date, staffId, start, end} の配列。週の初日は input.prevClose（前の週の最終日にラストだった人）も見る。
+ */
+function closedDayBefore(input, list, staffId, date) {
+  const prev = shiftDate(date, -1);
+  if (input.days && input.days[0] && date === input.days[0].date && (input.prevClose || []).includes(staffId)) return true;
+  return list.some(x => x.staffId === staffId && x.date === prev && x.end >= input.closeMin);
+}
+function opensDayAfter(input, list, staffId, date) {
+  const next = shiftDate(date, 1);
+  return list.some(x => x.staffId === staffId && x.date === next && x.start <= openOf(input));
 }
 
 /**
@@ -93,6 +130,12 @@ function inPeak(peaks, min) {
  *  - 繁忙期（input.busy）に入っていれば、その分を足す
  */
 export function needAt(input, day, side, i) {
+  // シフト表に置いた枠（空き枠・枠に入った人）があれば、その日はそれが必要人数
+  const seats = (input.seats || []).filter(x => x.date === day.date && isSeat(x));
+  if (seats.length) {
+    const min = input.slots[i];
+    return seats.filter(x => x.side === side && x.start <= min && min < x.end).length;
+  }
   // シフト枠があれば、枠の人数がそのまま必要人数（ピーク帯の上乗せは枠の人数に含めて決める）
   if (input.frames && input.frames.length) {
     const min = input.slots[i];
@@ -139,6 +182,34 @@ export function busyExtra(input, day, side, min) {
   return add;
 }
 
+/**
+ * シフト表に置く「枠」。人が入っていない枠（空き枠）は staffId が空。
+ * 枠から入った人は frame（枠名）を持つ。手で足しただけの人は枠ではない。
+ */
+export const isSeat = x => !x.staffId || !!x.frame || x.source === 'seat';
+export const isEmptySeat = x => !x.staffId;
+
+/**
+ * 曜日区分の枠（テンプレート）を、その週の日付ごとの空き枠に広げる。
+ * 枠の人数が2なら空き枠を2つ置く。繁忙期は、枠の時間のどこかに掛かっていればその人数を足す。
+ */
+export function expandFrames(input) {
+  const out = [];
+  for (const day of input.days) {
+    for (const f of framesOf(input, day)) {
+      for (const side of ['hall', 'kitchen']) {
+        let extra = 0;
+        for (let m = f.start; m < f.end; m += input.grid) extra = Math.max(extra, busyExtra(input, day, side, m));
+        const n = (Number(f[side]) || 0) + extra;
+        for (let k = 0; k < n; k++) {
+          out.push({ date: day.date, staffId: '', side, start: f.start, end: f.end, frame: f.name || '枠', source: 'auto' });
+        }
+      }
+    }
+  }
+  return out;
+}
+
 /** その日が繁忙期に入っているか（画面の印用）。 */
 export const busyOn = (input, date) =>
   (input.busy || []).filter(b => date >= b.start && date <= b.end);
@@ -177,12 +248,13 @@ export function ranges(flags, slots, grid) {
 export function generate(input) {
   if (input.frames && input.frames.length) return generateByFrames(input);
   const { staff, days, slots, grid } = input;
+  const openMin = openOf(input);
   const rules = input.rules;
   const nSlots = slots.length;
 
   // 長さの計算はすべてスロット数で行う。勤務の長さは人ごと（レベル・個別設定）に決まる
-  const lenOf = s => {
-    const d = dayLenOf(s, input);
+  const lenOf = (s, day) => {
+    const d = dayLenOf(s, input, day);
     const mn = Math.max(1, Math.round(d.min / grid));
     return { minLen: mn, maxLen: Math.max(mn, Math.round(d.max / grid)) };
   };
@@ -204,6 +276,7 @@ export function generate(input) {
     const t3 = { hall: new Array(nSlots).fill(0), kitchen: new Array(nSlots).fill(0) };   // ベテランの人数
     const done = new Set();                              // 1日1人1回まで
     let closerCount = 0;
+    let openerCount = 0;
 
     for (;;) {
       let best = null;
@@ -216,7 +289,7 @@ export function generate(input) {
         // 週の上限の残り（スロット数）
         const capSlots = Math.floor(s.capMin / grid);
         const rem = capSlots - used[s.id];
-        const { minLen, maxLen } = lenOf(s);
+        const { minLen, maxLen } = lenOf(s, day);
         if (rem < minLen) continue;
 
         const a0 = slots.indexOf(req.start);
@@ -224,6 +297,9 @@ export function generate(input) {
         // 希望の終わりが営業終了と同じなら slots に無いので末尾扱いにする
         let reqEnd = a1 >= 0 ? a1 : nSlots;
         if (a0 < 0) continue;
+        // ファースト（開店から）は、オープン作業ができる人だけ。前日ラストの人も入れない
+        let aFrom = a0;
+        if (slots[aFrom] <= openMin && (!canOpen(s, input) || closedDayBefore(input, out, s.id, day.date))) aFrom = Math.max(aFrom, 1);
 
         // 高校生は22時まで。区分ごとの上限を超える候補は作らない
         const limit = endLimitOf(s, input);
@@ -235,12 +311,14 @@ export function generate(input) {
         // ラスト（閉店まで）は締め作業ができる人だけ。できない人は閉店の1コマ前で終わらせる
         //（2026-11-25 オーナー要望。ルール「締め」を切っていても守る）
         if (!s.closer && reqEnd >= nSlots) reqEnd = nSlots - 1;
+        // 翌日にオープンで入っている人は、この日のラストに入れない
+        if (reqEnd >= nSlots && opensDayAfter(input, out, s.id, day.date)) reqEnd = nSlots - 1;
 
         const trainee = needsHelp(s);          // 研修中・半人前
         const veteran = isVeteran(s);
         for (const side of sidesOf(s)) {
 
-          for (let a = a0; a + minLen <= reqEnd; a++) {
+          for (let a = aFrom; a + minLen <= reqEnd; a++) {
             const maxHere = Math.min(maxLen, reqEnd - a, rem);
             for (let len = minLen; len <= maxHere; len++) {
               const e = a + len;
@@ -275,6 +353,8 @@ export function generate(input) {
               let ch = 0;
               const endMin = a + len < nSlots ? slots[a + len] : slots[nSlots - 1] + grid;
               if (rules.close && s.closer && endMin === input.closeMin && closerCount === 0) ch = 1;
+              // オープン作業の人がまだいなければ、開店から入れるオープン作業の人を優先
+              if (rules.open && s.opener && a === 0 && openerCount === 0) ch += 1;
 
               if (!useful) continue;
 
@@ -307,6 +387,7 @@ export function generate(input) {
       }
       const endMin = best.e < nSlots ? slots[best.e] : slots[nSlots - 1] + grid;
       if (best.staff.closer && endMin === input.closeMin) closerCount++;
+      if (best.staff.opener && best.a === 0) openerCount++;
 
       out.push({
         date: day.date,
@@ -322,116 +403,131 @@ export function generate(input) {
 }
 
 /**
- * シフト枠で叩き台を作る（2026-11-29 オーナー要望）。
- *
- *  1. 枠ごとに、希望が枠をまるごと含む人を ベテラン → 一人前 → 半人前 → 研修中 の順に入れる
- *     （同じレベルなら、その週にまだ入っていない人から。偏らないように）
- *     ただし、その時間にまだ責任者がいない・閉店の締めがいないときは、それができる人を先に入れる（必須のルール）
- *  2. それでも足りない枠だけ、一部しか入れない人をその時間だけ入れる
- *  3. 1日1枠まで。週の上限・1日の最長・高校生の22時・研修中/半人前は一人前以上と一緒・NG組み合わせ は守る
- *  閉店までの枠を先に埋め、そのあと朝から順に埋める（夜の責任者・締めを先に確保するため）
- *  4. 閉店まで（ラスト）は締め作業ができる人だけ。できない人は閉店の1コマ前まで（2.で入る）
- *
- * 枠の時刻は分で持つが、30分刻み（grid）にそろっている前提。
- * @returns {Array<{date,staffId,side,start,end}>} start/end は分
+ * シフト枠で叩き台を作る（2026-11-29 オーナー要望／2026-12-04 日付ごとの枠に作り直し）。
+ * 曜日区分の枠を、その週の日付ごとの空き枠に広げ（expandFrames）、空き枠に人を当てはめる（fillSeats）。
+ * @returns 人が入った枠だけ（{date,staffId,side,start,end,frame}）
  */
 export function generateByFrames(input) {
+  return fillSeats(input, expandFrames(input)).filter(x => x.staffId);
+}
+
+/** 曜日区分の枠から空き枠を置いて当てはめる。空き枠（入る人がいなかった枠）も返す。 */
+export function generateWithSeats(input) {
+  return fillSeats(input, expandFrames(input));
+}
+
+/**
+ * 空き枠に人を当てはめる（2026-12-04 オーナー要望）。すでに人が入っている枠・手で足した人はそのまま。
+ *
+ *  1. 希望が枠をまるごと含む人を入れる（9時間の希望でも、6時間の枠に収まれば入る）。
+ *     順番は ベテラン → 一人前 → 半人前 → 研修中。同じなら、その週にまだ入っていない人から
+ *     ただし、その時間にまだ責任者・オープン・締めがいないときは、それができる人を先に入れる（必須のルール）
+ *  2. それでも空いている枠だけ、一部しか入れない人をその時間だけ入れる。残りの時間は空き枠のまま残す
+ *  3. 1日1人1枠。週の上限・1日の最長（平日/土日/祝日）・高校生の22時・研修中/半人前は一人前以上と一緒・NG組み合わせ を守る
+ *  4. ラスト（閉店まで）は締め、ファースト（開店から）はオープン作業ができる人だけ。
+ *     前日ラストの人は翌日のオープンに入れない
+ *  閉店までの枠 → 開店からの枠 → 朝から順、の順に埋める（締め・オープン・夜の責任者を先に確保するため）
+ *
+ * @param seats {date, staffId('' なら空き), side, start, end, frame?, source?} の配列
+ * @returns 新しい配列（元の配列は変えない）
+ */
+export function fillSeats(input, seats) {
   const { staff, days, grid } = input;
   const rules = input.rules || {};
-  const closeMin = input.closeMin;
-  const used = {};                      // 週の勤務（分）
-  staff.forEach(s => { used[s.id] = 0; });
-  const out = [];
-  const rankOf = s => (isTrainee(s) ? 0 : levelOf(s));
+  const closeMin = input.closeMin, openMin = openOf(input);
+  const byId = Object.fromEntries(staff.map(x => [x.id, x]));
+  const result = seats.map(x => ({ ...x }));
+  const used = {};                                   // 週の勤務（分）
+  staff.forEach(x => { used[x.id] = 0; });
+  result.forEach(x => { if (x.staffId && used[x.staffId] !== undefined) used[x.staffId] += x.end - x.start; });
+  const rankOf = x => (isTrainee(x) ? 0 : levelOf(x));
 
   for (const di of [5, 6, 4, 0, 1, 2, 3]) {          // 忙しい日から
     const day = days[di];
     if (!day) continue;
-    // 閉店までの枠を先に埋める。1日1枠なので、朝から順に埋めると、夜まで出られるベテランや
-    // 締めの人が夕方の枠で使われてしまい、夜に責任者・締めがいなくなる
-    const frames = framesOf(input, day).slice().sort((a, b) =>
-      (b.end === closeMin) - (a.end === closeMin) || a.start - b.start || a.end - b.end);
-    const placed = [];                  // { staff, side, start, end, frame }
-    const done = new Set();             // 1日1枠
+    const filledToday = () => result.filter(x => x.date === day.date && x.staffId && byId[x.staffId])
+      .map(x => ({ staff: byId[x.staffId], side: x.side, start: x.start, end: x.end }));
+    const done = new Set(filledToday().map(p => p.staff.id));    // 1日1人1枠
 
-    // 繁忙期は、枠の時間のどこかに掛かっていれば、その人数を足す
-    const needOf = (f, side) => {
-      let extra = 0;
-      for (let m = f.start; m < f.end; m += grid) extra = Math.max(extra, busyExtra(input, day, side, m));
-      return (Number(f[side]) || 0) + extra;
-    };
-    const capableAll = (side, a, b) => {
+    const capableAll = (placed, side, a, b) => {
       for (let m = a; m < b; m += grid) {
         if (!placed.some(p => p.side === side && isCapable(p.staff) && p.start <= m && m < p.end)) return false;
       }
       return true;
     };
-
-    const leaderAll = (a, b) => {
+    const leaderAll = (placed, a, b) => {
       for (let m = a; m < b; m += grid) if (!placed.some(p => p.staff.leader && p.start <= m && m < p.end)) return false;
       return true;
     };
 
-    const candidate = (f, side, phase) => {
+    const candidate = (seat, phase) => {
+      const placed = filledToday();
+      const side = seat.side;
       let best = null;
-      for (const s of staff) {
-        if (done.has(s.id) || !sidesOf(s).includes(side)) continue;
-        const req = input.requests[s.id] && input.requests[s.id][day.date];
+      for (const x of staff) {
+        if (done.has(x.id) || !sidesOf(x).includes(side)) continue;
+        const req = input.requests[x.id] && input.requests[x.id][day.date];
         if (!req) continue;
-        const d = dayLenOf(s, input);
-        const limit = endLimitOf(s, input);
-        const last = s.closer ? closeMin : closeMin - grid;     // ラストは締めができる人だけ
+        const d = dayLenOf(x, input, day);
+        const limit = endLimitOf(x, input);
+        const last = x.closer ? closeMin : closeMin - grid;                 // ラストは締めができる人だけ
+        const noOpen = !canOpen(x, input) || closedDayBefore(input, result, x.id, day.date);
+        const first = noOpen ? openMin + grid : openMin;                     // ファーストはオープン作業の人だけ
+        const lastOk = opensDayAfter(input, result, x.id, day.date) ? Math.min(last, closeMin - grid) : last;
         let a, b;
         if (phase === 'full') {
-          a = f.start; b = f.end;
-          if (req.start > a || req.end < b || b > limit || b > last || b - a > d.max) continue;
+          a = seat.start; b = seat.end;
+          if (req.start > a || req.end < b || b > limit || b > lastOk || a < first || b - a > d.max) continue;
         } else {
-          a = Math.max(f.start, req.start);
-          b = Math.min(f.end, req.end, limit, last);
+          a = Math.max(seat.start, req.start, first);
+          b = Math.min(seat.end, req.end, limit, lastOk);
           if (b - a > d.max) b = a + d.max;
-          if (b - a < Math.min(d.min, f.end - f.start) || b <= a) continue;
+          if (b <= a || b - a < Math.min(d.min, seat.end - seat.start)) continue;
         }
-        if (used[s.id] + (b - a) > s.capMin) continue;
-        if (rules.ng && placed.some(p => isNG(p.staff, s) && p.start < b && a < p.end)) continue;
-        if (rules.rookie && needsHelp(s) && !capableAll(side, a, b)) continue;
+        if (used[x.id] + (b - a) > x.capMin) continue;
+        if (rules.ng && placed.some(p => isNG(p.staff, x) && p.start < b && a < p.end)) continue;
+        if (rules.rookie && needsHelp(x) && !capableAll(placed, side, a, b)) continue;
 
-        // 必須のルールで、まだ誰もいないもの（責任者・締め）を満たせる人は先に入れる
-        const needLeader = rules.leader && s.leader && !leaderAll(a, b) ? 1 : 0;
-        const needCloser = rules.close && s.closer && b === closeMin
+        // 必須のルールで、まだ誰もいないもの（責任者・締め・オープン）を満たせる人は先に入れる
+        const needLeader = rules.leader && x.leader && !leaderAll(placed, a, b) ? 1 : 0;
+        const needCloser = rules.close && x.closer && b === closeMin
           && !placed.some(p => p.end === closeMin && p.staff.closer) ? 1 : 0;
+        const needOpener = rules.open && x.opener && a === openMin
+          && !placed.some(p => p.start === openMin && p.staff.opener) ? 1 : 0;
         const key = [
-          needCloser + needLeader,
-          rankOf(s),                                  // ベテランから
+          needCloser + needLeader + needOpener,
+          rankOf(x),                                  // ベテランから
           phase === 'part' ? b - a : 0,               // 一部のときは長く入れる人から
-          -used[s.id],                                // その週にまだ入っていない人から
-          sidesOf(s).length === 1 ? 1 : 0,            // 片方しかできない人を先に（両方できる人を残す）
-          s.leader ? 1 : 0
+          -used[x.id],                                // その週にまだ入っていない人から
+          sidesOf(x).length === 1 ? 1 : 0,            // 片方しかできない人を先に（両方できる人を残す）
+          x.leader ? 1 : 0
         ];
-        if (!best || cmpDesc(key, best.key) < 0) best = { key, staff: s, side, a, b };
+        if (!best || cmpDesc(key, best.key) < 0) best = { key, staff: x, a, b };
       }
       return best;
     };
 
     for (const phase of ['full', 'part']) {
-      for (const f of frames) {
-        for (;;) {
-          const short = ['hall', 'kitchen']
-            .map(side => ({ side, n: needOf(f, side) - placed.filter(p => p.frame === f && p.side === side).length }))
-            .filter(x => x.n > 0)
-            .sort((x, y) => y.n - x.n);
-          if (!short.length) break;
-          let pick = null;
-          for (const x of short) { pick = candidate(f, x.side, phase); if (pick) break; }
-          if (!pick) break;
-          placed.push({ staff: pick.staff, side: pick.side, start: pick.a, end: pick.b, frame: f });
-          done.add(pick.staff.id);
-          used[pick.staff.id] += pick.b - pick.a;
-          out.push({ date: day.date, staffId: pick.staff.id, side: pick.side, start: pick.a, end: pick.b });
-        }
+      const empties = () => result.filter(x => x.date === day.date && !x.staffId)
+        .sort((p, q) => (q.end === closeMin) - (p.end === closeMin) || (q.start === openMin) - (p.start === openMin)
+          || p.start - q.start || p.end - q.end);
+      for (const seat of empties()) {
+        if (seat.staffId) continue;
+        const pick = candidate(seat, phase);
+        if (!pick) continue;
+        // 一部だけ入るときは、残りの時間を空き枠として残す
+        if (pick.a > seat.start) result.push({ ...seat, end: pick.a, staffId: '' });
+        if (pick.b < seat.end) result.push({ ...seat, start: pick.b, staffId: '' });
+        seat.staffId = pick.staff.id;
+        seat.start = pick.a; seat.end = pick.b;
+        seat.source = seat.source === 'seat' ? 'seat' : 'auto';
+        done.add(pick.staff.id);
+        used[pick.staff.id] += pick.b - pick.a;
       }
     }
   }
-  return out;
+  // 1コマに満たない切れ端の空き枠は捨てる
+  return result.filter(x => x.staffId || x.end - x.start >= grid);
 }
 
 /** 並べ替えのキーを大きい順に比べる（a が先なら負）。 */
@@ -451,9 +547,12 @@ export function checks(input, shifts, date) {
   const day = input.days.find(d => d.date === date);
   const nSlots = slots.length;
   const byId = Object.fromEntries(staff.map(s => [s.id, s]));
-  const list = shifts.filter(x => x.date === date)
+  // 空き枠（人が入っていない枠）は人として数えない。必要人数のほうに数える（needAt）
+  const all = shifts.filter(x => x.staffId && byId[x.staffId]);
+  const list = all.filter(x => x.date === date)
     .map(x => ({ ...x, staff: byId[x.staffId] }));
   const out = [];
+  input = { ...input, seats: input.seats || shifts };
 
   // その slot に入っている人
   const at = i => list.filter(x => x.start <= slots[i] && slots[i] < x.end);
@@ -500,6 +599,27 @@ export function checks(input, shifts, date) {
     out.push({ kind: '締め', level: lv('締め'), message: '閉店時に締め作業ができる人がいない' });
   }
 
+  // オープン（開店時）にオープン作業ができる人がいない
+  const openMin = openOf(input);
+  if (rules.open && list.length && (input.staff || []).some(x => x.opener)
+      && !list.some(x => x.start <= openMin && x.staff.opener)) {
+    out.push({ kind: 'オープン', level: lv('オープン'), message: '開店時にオープン作業ができる人がいない' });
+  }
+
+  // ファースト（開店から）にオープン作業ができない人が入っている
+  list.forEach(x => {
+    if (x.start <= openMin && !canOpen(x.staff, input)) {
+      out.push({ kind: 'ファースト', level: 'error', message: `${x.staff.name}さんはオープン作業ができないので、開店（${hhmm_(openMin)}）からは入れません` });
+    }
+  });
+
+  // 前日ラストの人が、この日のオープンに入っている
+  list.forEach(x => {
+    if (x.start <= openMin && closedDayBefore(input, all, x.staffId, date)) {
+      out.push({ kind: '前日ラスト', level: 'warn', message: `${x.staff.name}さんは前日ラストまでなので、オープンは避けてください` });
+    }
+  });
+
   // ラスト（閉店まで）に締め作業ができない人が入っている（手直しで入れたとき）
   list.forEach(x => {
     if (x.end >= input.closeMin && !x.staff.closer) {
@@ -528,7 +648,7 @@ export function checks(input, shifts, date) {
 
   // 1日の勤務時間（レベル・個別設定）から外れている
   list.forEach(x => {
-    const d = dayLenOf(x.staff, input);
+    const d = dayLenOf(x.staff, input, day);
     const len = x.end - x.start;
     if (len < d.min || len > d.max) {
       const want = d.min === d.max ? `${d.min / 60}時間` : `${d.min / 60}〜${d.max / 60}時間`;
@@ -561,7 +681,8 @@ export function checks(input, shifts, date) {
 
   // level は Rules シートの level 列から読む。無ければ既定値
   function lv(kind) {
-    const key = { '不足': null, '責任者': 'leader', 'ピーク': 'peak3', '締め': 'close', 'NG': 'ng', '研修中': 'rookie', '時間外': null, '担当外': null, '勤務時間': null, 'ラスト': null }[kind];
+    const key = { '不足': null, '責任者': 'leader', 'ピーク': 'peak3', '締め': 'close', 'NG': 'ng', '研修中': 'rookie', '時間外': null, '担当外': null, '勤務時間': null, 'ラスト': null,
+      'オープン': 'open', 'ファースト': null, '前日ラスト': null }[kind];
     if (!key) return 'error';
     return (input.ruleLevels && input.ruleLevels[key]) || (key === 'rookie' ? 'warn' : 'error');
   }

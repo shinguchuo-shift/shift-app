@@ -305,3 +305,18 @@ table.wk td.half { border-left-style: dotted; }
 .chip.ok { background: #eefaf2; border-color: #a7ddbd; color: #1f6b3a; }
 .chip small { margin-left: 4px; padding: 0 4px; border-radius: 4px; background: #fff; color: var(--sub); font-size: 10px; }
 #sub a { color: var(--accent); }
+
+/* 空き枠（人が入っていない枠）：点線の枠 */
+table.wk td.nm.seat { background: repeating-linear-gradient(135deg, #fff 0 6px, #f3f6fb 6px 12px);
+  box-shadow: inset 0 0 0 1.5px #9fb3d9; color: #4a5a78; font-weight: 600; }
+table.wk td.nm.seat.kitchen { box-shadow: inset 0 0 0 1.5px #d9b59f; color: #7a5640; }
+table.wk td.nm.seat small { margin-left: 3px; font-weight: 400; opacity: .8; }
+.seat-acts { margin: 6px 0 10px; }
+.seat-put { align-items: center; margin: 0 0 8px; }
+.seat-put .lead { margin: 0 4px 0 0; }
+
+/* シフト枠の編集：ホール・キッチンの表 */
+.fr-side { margin: 6px 0 10px; }
+.fr-sl { display: inline-block; margin: 2px 0 4px; padding: 1px 8px; border-radius: 6px; font-size: 12px; }
+.fr-sl.hall { background: #eaf1fd; color: #2753c9; }
+.fr-sl.kitchen { background: #fdf1ea; color: #9a4f1f; }

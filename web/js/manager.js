@@ -6,7 +6,8 @@
 
 import { call, callRetry, ApiError, isMock } from './api.js?v=7';
 import * as liffAuth from './liff-auth.js?v=1';
-import { generate, checksAll, sidesOf, isTrainee, endLimitOf, levelOf, needAt, busyOn, LEVEL_LABEL, dayLenOf, needsHelp } from './scheduler.js?v=8';
+import { generate, generateWithSeats, fillSeats, expandFrames, checksAll, sidesOf, isTrainee, endLimitOf, levelOf,
+  needAt, busyOn, LEVEL_LABEL, dayLenOf, needsHelp, canOpen } from './scheduler.js?v=9';
 
 const $ = id => document.getElementById(id);
 
@@ -178,6 +179,9 @@ function schedulerInput() {
     days: D.days, slots: D.slots, grid: D.settings.grid,
     staff: D.staff, requests: D.requests,
     demand: D.demand, frames: D.frames || [], busy: D.busy || [], peaks: D.settings.peaks,
+    seats: shifts,                       // シフト表に置いた枠（空き枠を含む）。その日の必要人数になる
+    prevClose: D.prevClose || [],        // 前の週の最終日にラストだった人（初日のオープンに入れない）
+    openMin: D.settings.openMin,
     weekendPeakBoost: D.settings.weekendPeakBoost,
     rules: D.rules, ruleLevels: D.ruleLevels,
     minLen: D.settings.minLen, maxLen: D.settings.maxLen,
@@ -194,8 +198,12 @@ const auth = () => ({ idToken: liffAuth.getIdToken() });
 /** その人が、その日に出られると言っている時間。無ければ null。 */
 const requestOf = (staffId, date) => (D.requests[staffId] || {})[date] || null;
 
+/** 人が入っているシフトだけ（空き枠を除く）。 */
+const filled = () => shifts.filter(x => x.staffId);
+
 /** 希望の外に入っているか（店長が意図して入れた分と、事故を見分けるため）。 */
 function isOutOfRequest(s) {
+  if (!s.staffId) return false;                      // 空き枠
   const r = requestOf(s.staffId, s.date);
   return !r || s.start < r.start || s.end > r.end;
 }
@@ -204,9 +212,16 @@ function isOutOfRequest(s) {
 const DUTY = { hall: 'ホール', kitchen: 'キッチン', both: '両方', trainee: '研修中' };
 
 /** 1日の勤務時間の短い表示（「4時間」「3〜8時間」）。 */
-const dayLenText = s => {
-  const d = dayLenOf(s, schedulerInput());
+const dayLenText = (s, day) => {
+  const d = dayLenOf(s, schedulerInput(), day);
   return d.min === d.max ? `${d.min / 60}時間` : `${d.min / 60}〜${d.max / 60}時間`;
+};
+
+/** 平日・土日・祝日で最長が違えば「平日8・土日6・祝日6」のように出す。同じなら空。 */
+const dayMaxByText = s => {
+  const by = s.dayMaxBy || {};
+  const v = ['weekday', 'weekend', 'holiday'].map(k => Number(by[k]) || s.dayMax);
+  return v[0] === v[1] && v[1] === v[2] ? '' : `平日${v[0] / 60}・土日${v[1] / 60}・祝日${v[2] / 60}時間まで`;
 };
 
 /** スキルの短い表示。「両方・一人前」のように。 */
@@ -229,7 +244,7 @@ function dayShort(day) {
     for (let i = 0; i < D.slots.length; i++) {
       const n = need(day, side, i);
       total += n;
-      const c = shifts.filter(x => x.date === day.date && x.side === side
+      const c = shifts.filter(x => x.staffId && x.date === day.date && x.side === side
         && x.start <= D.slots[i] && D.slots[i] < x.end).length;
       short += Math.max(0, n - c);
     }
@@ -349,6 +364,8 @@ function renderSheet() {
   const warns = checks.reduce((a, c) => a + c.items.filter(i => i.level === 'warn').length, 0);
 
   const out = shifts.filter(isOutOfRequest).length;
+  const empties = shifts.filter(x => !x.staffId).length;
+  const hasFrames = (D.frames || []).length > 0;
 
   $('body').innerHTML = `
     ${stale ? `<div class="notice"><span>希望やルールが変わりました。作り直すと反映されます。</span>
@@ -359,10 +376,16 @@ function renderSheet() {
       <button class="btn sm" id="goAuto">自動作成へ</button></div>` : ''}
     <div class="card">
       <h2>週間シフト表</h2>
-      <p class="lead">★は時間帯責任者。<b>バーを押すと時間を変えたり外したりできます。空いているマスを押すと人を入れられます。</b>
+      <p class="lead">★は時間帯責任者。<b>バーを押すと時間を変えたり外したりできます。空いているマスを押すと人や空き枠を入れられます。</b>
+        点線の「空き」は、まだ人が入っていない枠です（押すと入れる人を選べます）。
         各日の下の色の付いた行は手入力用です（手で足した人はここに入ります）。足りなければ「＋行を追加」。</p>
+      <div class="acts seat-acts">
+        ${hasFrames ? '<button class="btn ghost sm" id="placeSeats">曜日区分の枠を置き直す</button>' : ''}
+        <button class="btn sm" id="fillSeats"${empties ? '' : ' disabled'}>空き枠に当てはめる</button>
+      </div>
       <div class="kpis">
-        <div class="kpi"><span>配置</span><b>${shifts.length}件</b></div>
+        <div class="kpi"><span>配置</span><b>${shifts.length - empties}件</b></div>
+        ${empties ? `<div class="kpi warnbox"><span>空き枠</span><b>${empties}</b></div>` : ''}
         <div class="kpi"><span>要対応</span><b>${errs}</b></div>
         <div class="kpi"><span>注意</span><b>${warns}</b></div>
         ${out ? `<div class="kpi warnbox"><span>希望の外</span><b>${out}件</b></div>` : ''}
@@ -393,8 +416,30 @@ function renderSheet() {
   if ($('saveTop')) $('saveTop').onclick = saveShifts;
   if ($('goAuto')) $('goAuto').onclick = () => show('auto');
 
-  document.querySelectorAll('td.nm').forEach(td =>
-    td.onclick = () => openBarPanel(Number(td.dataset.i)));
+  document.querySelectorAll('td.nm').forEach(td => td.onclick = () => {
+    const i = Number(td.dataset.i);
+    if (shifts[i] && !shifts[i].staffId) openSeatPanel(i); else openBarPanel(i);
+  });
+  if ($('fillSeats')) $('fillSeats').onclick = () => {
+    const before = shifts.filter(x => !x.staffId).length;
+    shifts = fillSeats(schedulerInput(), shifts);
+    const after = shifts.filter(x => !x.staffId).length;
+    changed();
+    toast(after ? `空き枠に当てはめました（${before - after}枠。まだ空き${after}枠）` : `空き枠に当てはめました（${before}枠）`);
+  };
+  if ($('placeSeats')) $('placeSeats').onclick = () => {
+    const btn = $('placeSeats');
+    if (btn.dataset.ok !== '1') {
+      btn.dataset.ok = '1';
+      btn.textContent = 'もう一度押すと、枠と枠に入った人を置き直します';
+      setTimeout(() => { if ($('placeSeats')) { btn.dataset.ok = '0'; btn.textContent = '曜日区分の枠を置き直す'; } }, 5000);
+      return;
+    }
+    // 枠（空き枠・枠に入った人）は置き直し、手で足した人（枠でない人）はそのまま残す
+    shifts = shifts.filter(x => x.staffId && !x.frame && x.source !== 'seat').concat(expandFrames(schedulerInput()));
+    changed();
+    toast('曜日区分の枠を置きました。「空き枠に当てはめる」で人を入れられます');
+  };
   document.querySelectorAll('td.blank.add').forEach(td =>
     td.onclick = () => openAddPanel(td.dataset.date, Number(td.dataset.min)));
   document.querySelectorAll('button.addrow').forEach(b => b.onclick = () => {
@@ -490,6 +535,8 @@ function openBarPanel(i) {
   const { openMin, closeMin, grid } = D.settings;
   // ラスト（閉店まで）は締め作業ができる人だけ。できない人は閉店の1コマ前までしか選べない
   const lastEnd = who.closer ? closeMin : closeMin - grid;
+  // ファースト（開店から）はオープン作業ができる人だけ
+  const firstStart = canOpen(who, schedulerInput()) ? openMin : openMin + grid;
 
   const can = sidesOf(who);
   const sideBtns = ['hall', 'kitchen'].map(x =>
@@ -499,14 +546,15 @@ function openBarPanel(i) {
   openPanel(`${who.name}　${day.label}（${day.wd}）`, `
     <p class="lead">${req ? `希望：${hm(req.start)}〜${hm(req.end)}` : '<b class="warn">この日は希望を出していません</b>'}</p>
     <div class="frow">
-      <label>開始<select id="pStart">${timeOptions(openMin, lastEnd - grid, Math.min(s.start, lastEnd - grid))}</select></label>
+      <label>開始<select id="pStart">${timeOptions(firstStart, lastEnd - grid, Math.max(firstStart, Math.min(s.start, lastEnd - grid)))}</select></label>
       <label>終了<select id="pEnd">${timeOptions(openMin + grid, lastEnd, Math.min(s.end, lastEnd))}</select></label>
     </div>
     <div class="frow">${sideBtns}</div>
     <p class="lead" id="pWarn"></p>
     <div class="acts">
       <button class="btn" id="pOk">この内容にする</button>
-      <button class="btn ghost danger" id="pDel">外す</button>
+      ${s.frame ? '<button class="btn ghost" id="pVacate">空き枠に戻す</button>' : ''}
+      <button class="btn ghost danger" id="pDel">${s.frame ? '枠ごと外す' : '外す'}</button>
     </div>`);
 
   let side = s.side;
@@ -525,8 +573,8 @@ function openBarPanel(i) {
     const msgs = [];
     if (b <= a) msgs.push('終了は開始より後にしてください');
     else {
-      const dl = dayLenOf(who, schedulerInput());
-      if (b - a < dl.min || b - a > dl.max) msgs.push(`${who.name}さんの1日の勤務時間は${dayLenText(who)}です`);
+      const dl = dayLenOf(who, schedulerInput(), day);
+      if (b - a < dl.min || b - a > dl.max) msgs.push(`${who.name}さんのこの日の勤務時間は${dayLenText(who, day)}です`);
       if (req && (a < req.start || b > req.end)) msgs.push('希望の外に入っています');
       if (!req) msgs.push('希望を出していない日です');
     }
@@ -548,6 +596,89 @@ function openBarPanel(i) {
     changed();
     toast(`${who.name}さんを外しました`);
   };
+  if ($('pVacate')) $('pVacate').onclick = () => {
+    s.staffId = '';                                // 枠は残して、人だけ外す
+    changed();
+    toast(`${who.name}さんを外して、空き枠に戻しました`);
+  };
+}
+
+/** 空き枠を押したとき：入れる人を選ぶ・時間や側を変える・枠を消す。 */
+function openSeatPanel(i) {
+  const seat = shifts[i];
+  if (!seat) return;
+  const day = D.days.find(d => d.date === seat.date);
+  const { openMin, closeMin, grid } = D.settings;
+  const input = schedulerInput();
+  const already = new Set(shifts.filter(x => x.date === seat.date && x.staffId).map(x => x.staffId));
+  const used = {};
+  shifts.forEach(x => { if (x.staffId) used[x.staffId] = (used[x.staffId] || 0) + (x.end - x.start); });
+
+  // 0＝希望が枠をまるごと含む 1＝一部だけ重なる 2＝希望なし
+  const fit = s => {
+    const r = requestOf(s.id, seat.date);
+    if (!r) return 2;
+    return r.start <= seat.start && seat.end <= r.end ? 0 : (r.start < seat.end && seat.start < r.end ? 1 : 2);
+  };
+  const ok = s => sidesOf(s).includes(seat.side) && !already.has(s.id)
+    && (seat.end < closeMin || s.closer) && (seat.start > openMin || canOpen(s, input));
+  const rankOf = s => (isTrainee(s) ? 0 : levelOf(s));
+  const list = D.staff.filter(ok).map(s => ({ s, fit: fit(s) }))
+    .filter(x => showAll || x.fit < 2)
+    .sort((a, b) => a.fit - b.fit || rankOf(b.s) - rankOf(a.s) || (used[a.s.id] || 0) - (used[b.s.id] || 0));
+
+  const rows = list.map(({ s, fit }) => {
+    const r = requestOf(s.id, seat.date);
+    const over = (used[s.id] || 0) + (seat.end - seat.start) > s.capMin;
+    const d = dayLenOf(s, input, day);
+    const long = seat.end - seat.start > d.max;
+    return `<button class="cand${fit ? ' off' : ''}" data-id="${s.id}">
+      <span class="c1">${s.leader ? '★' : ''}${esc(s.name)}<small>${esc(s.type)}</small></span>
+      <span class="c2">${r ? `希望 ${hm(r.start)}〜${hm(r.end)}` : '<b class="warn">希望なし</b>'}
+        ${fit === 1 ? '<b class="warn">枠の一部だけ</b>' : ''}${over ? '<b class="warn">上限を超える</b>' : ''}${long ? '<b class="warn">この日の最長を超える</b>' : ''}</span>
+      <span class="c3">${skillTags(s)}</span>
+    </button>`;
+  }).join('');
+
+  const sideBtns = ['hall', 'kitchen'].map(x =>
+    `<button class="btn sm ${seat.side === x ? '' : 'ghost'}" data-sside="${x}">${SIDE[x]}</button>`).join('');
+  openPanel(`空き枠　${day.label}（${day.wd}）${hm(seat.start)}〜${hm(seat.end)}${seat.frame ? `（${seat.frame}）` : ''}`, `
+    <p class="lead">枠に入れる人を選んでください。希望が枠をまるごと含む人を、ベテランから順に出しています。</p>
+    <label class="switch"><input type="checkbox" id="pAll" ${showAll ? 'checked' : ''}>
+      希望が合わない人・出していない人も出す</label>
+    <div class="cands">${rows || '<p class="state">この枠に入れる人がいません。上のチェックを入れると全員から選べます。</p>'}</div>
+    <details class="box" style="margin-top:10px"><summary>枠の時間・ホール/キッチンを変える／枠を消す</summary>
+      <div class="frow">
+        <label>開始<select id="sStart">${timeOptions(openMin, closeMin - grid, seat.start)}</select></label>
+        <label>終了<select id="sEnd">${timeOptions(openMin + grid, closeMin, seat.end)}</select></label>
+      </div>
+      <div class="frow">${sideBtns}</div>
+      <div class="acts">
+        <button class="btn sm" id="sOk">この枠にする</button>
+        <button class="btn sm ghost danger" id="sDel">枠を消す</button>
+      </div>
+    </details>`);
+
+  $('pAll').onchange = e => { showAll = e.target.checked; openSeatPanel(i); };
+  document.querySelectorAll('.cand').forEach(b => b.onclick = () => {
+    const s = staffById(b.dataset.id);
+    seat.staffId = s.id;
+    if (seat.source !== 'seat') seat.source = 'manual';
+    changed();
+    toast(`${s.name}さんを ${hm(seat.start)}〜${hm(seat.end)} の枠に入れました`);
+  });
+  let side = seat.side;
+  document.querySelectorAll('[data-sside]').forEach(b => b.onclick = () => {
+    side = b.dataset.sside;
+    document.querySelectorAll('[data-sside]').forEach(x => x.className = 'btn sm' + (x.dataset.sside === side ? '' : ' ghost'));
+  });
+  $('sOk').onclick = () => {
+    const a = Number($('sStart').value), b = Number($('sEnd').value);
+    if (b <= a) return toast('終了は開始より後にしてください');
+    seat.start = a; seat.end = b; seat.side = side;
+    changed();
+  };
+  $('sDel').onclick = () => { shifts.splice(i, 1); changed(); toast('枠を消しました'); };
 }
 
 /** 空きマスを押したとき：その日・その時間に入れる人から選んで追加する。 */
@@ -565,6 +696,8 @@ function openAddPanel(date, min) {
     .filter(s => !already.has(s.id) && sidesOf(s).length)
     // 閉店の1コマ前から入れると必ずラストになるので、締め作業ができる人だけ
     .filter(s => s.closer || min < D.settings.closeMin - D.settings.grid)
+    // 開店から入れるのはオープン作業ができる人だけ
+    .filter(s => min > D.settings.openMin || canOpen(s, schedulerInput()))
     .map(s => ({ s, rank: rank(s) }))
     .filter(x => showAll || x.rank === 0)
     .sort((a, b) => a.rank - b.rank
@@ -572,12 +705,12 @@ function openAddPanel(date, min) {
       || (b.s.leader ? 1 : 0) - (a.s.leader ? 1 : 0));
 
   const used = {};
-  shifts.forEach(x => { used[x.staffId] = (used[x.staffId] || 0) + (x.end - x.start); });
+  shifts.forEach(x => { if (x.staffId) used[x.staffId] = (used[x.staffId] || 0) + (x.end - x.start); });
 
   const rows = list.map(({ s, rank }) => {
     const r = requestOf(s.id, date);
     const over = (used[s.id] || 0) >= s.capMin;
-    const lv = skillTags(s) + `<span class="lv zero">${dayLenText(s)}</span>`;
+    const lv = skillTags(s) + `<span class="lv zero">${dayLenText(s, day)}</span>`;
     return `<button class="cand${rank ? ' off' : ''}" data-id="${s.id}">
       <span class="c1">${s.leader ? '★' : ''}${esc(s.name)}<small>${esc(s.type)}</small></span>
       <span class="c2">${r ? `希望 ${hm(r.start)}〜${hm(r.end)}` : '<b class="warn">希望なし</b>'}
@@ -588,16 +721,26 @@ function openAddPanel(date, min) {
 
   openPanel(`${day.label}（${day.wd}）${hm(min)} に入れる`, `
     <p class="lead">押すと ${hm(min)} から、その人の1日の勤務時間（短いほう）で入ります。時間はあとで直せます。</p>
+    <div class="acts seat-put"><span class="lead">人を決めずに枠だけ置く：</span>
+      <button class="btn sm ghost" data-put="hall">ホールの空き枠</button>
+      <button class="btn sm ghost" data-put="kitchen">キッチンの空き枠</button></div>
     <label class="switch"><input type="checkbox" id="pAll" ${showAll ? 'checked' : ''}>
       希望を出していない人も出す</label>
     <div class="cands">${rows || '<p class="state">この時間に出られる人がいません。上のチェックを入れると全員から選べます。</p>'}</div>`);
 
   $('pAll').onchange = e => { showAll = e.target.checked; openAddPanel(date, min); };
+  document.querySelectorAll('[data-put]').forEach(b => b.onclick = () => {
+    // 空き枠を置く（はじめは1回の勤務の最短の長さ。あとで押して直せる）
+    const end = Math.min(min + D.settings.minLen, D.settings.closeMin);
+    shifts.push({ date, staffId: '', side: b.dataset.put, start: min, end, frame: '', source: 'seat' });
+    changed();
+    toast(`${SIDE[b.dataset.put]}の空き枠を ${hm(min)}〜${hm(end)} に置きました`);
+  });
 
   document.querySelectorAll('.cand').forEach(b => b.onclick = () => {
     const s = staffById(b.dataset.id);
     const r = requestOf(s.id, date);
-    let end = min + dayLenOf(s, schedulerInput()).min;      // その人の1日の勤務時間（最短）
+    let end = min + dayLenOf(s, schedulerInput(), day).min;  // その人のこの日の勤務時間（最短）
     if (r && r.end < end) end = r.end;                       // 希望の終わりを越えない
     // 閉店を越えない。締め作業ができない人はラストに入れない（閉店の1コマ前まで）
     const lastEnd = s.closer ? D.settings.closeMin : D.settings.closeMin - D.settings.grid;
@@ -652,6 +795,7 @@ function weekTable() {
       .map((s, i) => ({ ...s, i }))
       .filter(s => s.date === day.date)
       .sort((a, b) => a.start - b.start || a.end - b.end);
+    const people = list.filter(x => x.staffId).length;
 
     // 重ならない人は同じ行の右側に詰める
     const pack = items => {
@@ -679,7 +823,7 @@ function weekTable() {
     html += `<tr><th class="day ${dcls}" rowspan="${rows + 1}">${day.label}<br><small>${day.wd}</small>`
       + (day.holiday ? `<br><small class="hol">${esc(day.holiday)}</small>` : '')
       + busy.map(b => `<br><small class="busy" title="繁忙期：${esc(b.name)}">${esc(b.name)}</small>`).join('')
-      + `<br><small class="cnt">${list.length}人</small>`
+      + `<br><small class="cnt">${people}人</small>`
       + (over ? `<br><small class="over" title="紙は${lanes}行までです">紙に収まりません</small>` : '')
       + `<br><button class="addrow" data-date="${day.date}" title="手入力の行を1つ増やします">＋行を追加</button>`
       + '</th>'
@@ -703,7 +847,16 @@ function weekTable() {
         const a = Math.max(0, colOf(x.start)), b = Math.min(cols, colOf(x.end));
         if (b <= a) continue;
         for (; c < a; c++) row += blank(c);
+        if (!x.staffId) {
+          // 空き枠：まだ人が入っていない枠（点線）
+          row += `<td class="nm seat ${x.side}" colspan="${b - a}" data-i="${x.i}"`
+            + ` title="空き枠${x.frame ? `（${esc(x.frame)}）` : ''} ${hm(x.start)}〜${hm(x.end)} ${SIDE[x.side]}">`
+            + `空き・${SIDE[x.side].slice(0, 1)}${x.frame ? `<small>${esc(x.frame)}</small>` : ''}</td>`;
+          c = b;
+          continue;
+        }
         const who = staffById(x.staffId);
+        if (!who) { c = a; continue; }
         const out = isOutOfRequest(x);
         row += `<td class="nm${out ? ' out' : ''}" colspan="${b - a}" data-i="${x.i}"`
           + ` title="${esc(who.name)}（${skillText(who)}・${esc(who.type)}） ${hm(x.start)}〜${hm(x.end)} ${SIDE[x.side]}`
@@ -724,7 +877,7 @@ function weekTable() {
       const si = D.slots.indexOf(min);
       if (si < 0) return '<td></td>';
       const s = ['hall', 'kitchen'].reduce((a, side) => {
-        const c2 = shifts.filter(x => x.date === day.date && x.side === side
+        const c2 = shifts.filter(x => x.staffId && x.date === day.date && x.side === side
           && x.start <= min && min < x.end).length;
         return a + Math.max(0, need(day, side, si) - c2);
       }, 0);
@@ -770,40 +923,45 @@ let frameDraft = null;    // 画面で直している途中の枠（消した枠
 function framesCard() {
   // orig は開いたときの中身。保存のとき、シートの行がまだそのままかをGASが確かめる
   if (!frameDraft) frameDraft = (D.frames || []).map(f => ({
-    ...f, orig: { name: f.name, dayType: f.dayType, start: f.start, end: f.end }
+    ...f, count: f.count !== undefined ? f.count : (Number(f[f.side]) || 0),
+    orig: { name: f.name, dayType: f.dayType, start: f.start, end: f.end }
   }));
   const { openMin, closeMin, grid } = D.settings;
-  const num = (i, side, v) => `<input class="fr-n" type="number" min="0" max="20" inputmode="numeric"
-      data-i="${i}" data-k="${side}" value="${Number(v) || 0}">`;
-  const groups = FRAME_TYPES.map(([t, label]) => {
-    const rows = frameDraft.map((f, i) => ({ f, i })).filter(x => x.f.dayType === t && !x.f.deleted)
+  const nameCell = (f, i) => {
+    const other = f.other || !FRAME_NAMES.includes(f.name);
+    return `<select class="fr-sel" data-i="${i}">
+        ${FRAME_NAMES.map(n => `<option${!other && n === f.name ? ' selected' : ''}>${n}</option>`).join('')}
+        <option value="" ${other ? 'selected' : ''}>その他</option>
+      </select>${other ? `<input class="fr-name" data-i="${i}" maxlength="20" placeholder="枠名" value="${esc(f.name)}">` : ''}`;
+  };
+  const table = (t, side) => {
+    const rows = frameDraft.map((f, i) => ({ f, i })).filter(x => x.f.dayType === t && x.f.side === side && !x.f.deleted)
       .sort((a, b) => a.f.start - b.f.start);
-    const nameCell = (f, i) => {
-      const other = f.other || !FRAME_NAMES.includes(f.name);
-      return `<select class="fr-sel" data-i="${i}">
-          ${FRAME_NAMES.map(n => `<option${!other && n === f.name ? ' selected' : ''}>${n}</option>`).join('')}
-          <option value="" ${other ? 'selected' : ''}>その他</option>
-        </select>${other ? `<input class="fr-name" data-i="${i}" maxlength="20" placeholder="枠名" value="${esc(f.name)}">` : ''}`;
-    };
     const body = rows.map(({ f, i }) => `<tr>
         <td class="fr-nm">${nameCell(f, i)}</td>
         <td><select class="fr-t" data-i="${i}" data-k="start">${timeOptions(openMin, closeMin - grid, f.start)}</select></td>
         <td><select class="fr-t" data-i="${i}" data-k="end">${timeOptions(openMin + grid, closeMin, f.end)}</select></td>
-        <td>${num(i, 'hall', f.hall)}</td><td>${num(i, 'kitchen', f.kitchen)}</td>
+        <td><input class="fr-n" type="number" min="0" max="20" inputmode="numeric" data-i="${i}" value="${Number(f.count) || 0}"></td>
         <td><button class="btn sm ghost danger fr-del" data-i="${i}">消す</button></td>
       </tr>`).join('');
-    return `<h3 class="fr-h">${label}</h3>
+    return `<div class="fr-side"><b class="fr-sl ${side}">${SIDE[side]}</b>
       ${rows.length ? `<div class="sheet"><table class="wk fr">
-        <tr><th class="hr">枠名</th><th class="hr">開始</th><th class="hr">終了</th><th class="hr">ホール</th><th class="hr">キッチン</th><th class="hr"></th></tr>
-        ${body}</table></div>`
-        : `<p class="lead">枠がありません。${FRAME_FALLBACK_TEXT[t] ? FRAME_FALLBACK_TEXT[t] + 'の枠を使います。' : ''}</p>`}
-      <button class="btn sm ghost fr-add" data-t="${t}">＋${label}の枠を足す</button>`;
+        <tr><th class="hr">枠名</th><th class="hr">開始</th><th class="hr">終了</th><th class="hr">人数</th><th class="hr"></th></tr>
+        ${body}</table></div>` : '<p class="lead">枠がありません。</p>'}
+      <button class="btn sm ghost fr-add" data-t="${t}" data-side="${side}">＋${SIDE[side]}の枠を足す</button></div>`;
+  };
+  const groups = FRAME_TYPES.map(([t, label]) => {
+    const any = frameDraft.some(f => f.dayType === t && !f.deleted);
+    return `<h3 class="fr-h">${label}</h3>
+      ${any ? '' : `<p class="lead">枠がありません。${FRAME_FALLBACK_TEXT[t] ? FRAME_FALLBACK_TEXT[t] + 'の枠を使います。' : ''}</p>`}
+      ${table(t, 'hall')}${table(t, 'kitchen')}`;
   }).join('');
   return `
     <div class="card">
       <h2>シフト枠</h2>
-      <p class="lead">枠ごとの人数。自動作成は、枠をまるごと出られる人をベテランから順に入れ、足りない枠だけ一部の人で埋めます（1日1枠）。
-        「シフト枠を保存」を押すと、スプレッドシートの「シフト枠」シートにも入ります（消した枠はシートからも消えます）。</p>
+      <p class="lead">曜日区分ごとの枠と人数（ホールとキッチンは別）。叩き台を作ると、その週の日付ごとに空き枠を置き、
+        枠をまるごと出られる人をベテランから順に入れます（1日1枠）。シフト表で日ごとに枠を足したり消したりもできます。
+        「シフト枠を保存」を押すと、スプレッドシートの「シフト枠（ホール）」「シフト枠（キッチン）」シートにも入ります。</p>
       ${groups}
       <div class="acts" style="margin-top:10px">
         <button class="btn" id="saveFrames" disabled>シフト枠を保存</button>
@@ -837,13 +995,14 @@ function wireFrames() {
   });
   document.querySelectorAll('.fr-name').forEach(el => el.oninput = () => { frameDraft[el.dataset.i].name = el.value; dirtyMsg(); });
   document.querySelectorAll('.fr-t').forEach(el => el.onchange = () => { frameDraft[el.dataset.i][el.dataset.k] = Number(el.value); dirtyMsg(); });
-  document.querySelectorAll('.fr-n').forEach(el => el.oninput = () => { frameDraft[el.dataset.i][el.dataset.k] = el.value; dirtyMsg(); });
+  document.querySelectorAll('.fr-n').forEach(el => el.oninput = () => { frameDraft[el.dataset.i].count = el.value; dirtyMsg(); });
   document.querySelectorAll('.fr-add').forEach(el => el.onclick = () => {
-    const same = frameDraft.filter(f => f.dayType === el.dataset.t && !f.deleted);
+    const side = el.dataset.side;
+    const same = frameDraft.filter(f => f.dayType === el.dataset.t && f.side === side && !f.deleted);
     const start = same.length ? Math.min(Math.max(...same.map(f => f.end)), D.settings.closeMin - D.settings.grid) : D.settings.openMin;
-    // 枠名は、その曜日でまだ使っていない名前から。全部使っていれば「その他」
+    // 枠名は、その曜日・その側でまだ使っていない名前から。全部使っていれば「その他」
     const name = FRAME_NAMES.find(n => !same.some(f => f.name === n)) || '';
-    frameDraft.push({ name, other: !name, dayType: el.dataset.t, start, end: Math.min(start + 180, D.settings.closeMin), hall: 1, kitchen: 1 });
+    frameDraft.push({ name, other: !name, side, dayType: el.dataset.t, start, end: Math.min(start + 180, D.settings.closeMin), count: 1 });
     redraw();
   });
   $('saveFrames').onclick = saveFrames;
@@ -857,13 +1016,11 @@ async function saveFrames() {
   frameDraft.forEach((f, i) => {
     if (f.deleted) return;
     if (!String(f.name || '').trim()) bad = bad || '「その他」の枠名を入れてください';
-    for (const k of ['hall', 'kitchen']) {
-      const v = Number(f[k]);
-      if (String(f[k]).trim() === '' || !Number.isInteger(v) || v < 0 || v > 20) {
-        bad = '人数は0〜20の数字で入れてください';
-        const el = document.querySelector(`.fr-n[data-i="${i}"][data-k="${k}"]`);
-        if (el) el.classList.add('bad');
-      }
+    const v = Number(f.count);
+    if (String(f.count).trim() === '' || !Number.isInteger(v) || v < 0 || v > 20) {
+      bad = '人数は0〜20の数字で入れてください';
+      const el = document.querySelector(`.fr-n[data-i="${i}"]`);
+      if (el) el.classList.add('bad');
     }
     if (f.end <= f.start) bad = bad || `「${f.name}」の終了が開始より前です`;
   });
@@ -875,10 +1032,10 @@ async function saveFrames() {
     const live = frameDraft.filter(f => !f.deleted);
     const r = await callRetry('mgr.saveFrames', {
       frames: live.map(f => ({
-        row: f.row, orig: f.orig, name: String(f.name).trim(), dayType: f.dayType,
-        start: f.start, end: f.end, hall: Number(f.hall), kitchen: Number(f.kitchen)
+        row: f.row, orig: f.orig, side: f.side, name: String(f.name).trim(), dayType: f.dayType,
+        start: f.start, end: f.end, count: Number(f.count)
       })),
-      deleted: frameDraft.filter(f => f.deleted && f.row).map(f => ({ row: f.row, orig: f.orig }))
+      deleted: frameDraft.filter(f => f.deleted && f.row).map(f => ({ row: f.row, side: f.side, orig: f.orig }))
     }, auth());
     D.frames = r.frames;
     frameDraft = null;
@@ -1011,7 +1168,9 @@ async function saveDemand() {
 
 function runGenerate() {
   const t0 = performance.now();
-  shifts = generate(schedulerInput()).map(s => ({ ...s, source: 'auto' }));
+  // シフト枠があれば、日付ごとに空き枠を置いて当てはめる（入る人がいなかった枠は空き枠のまま残る）
+  shifts = ((D.frames || []).length ? generateWithSeats({ ...schedulerInput(), seats: [] }) : generate(schedulerInput()))
+    .map(s => ({ ...s, source: s.source === 'seat' ? 'seat' : 'auto' }));
   stale = false;
   dirty = true;
   // 叩き台はその場で保存する（閉じても残るように。2026-11-29 オーナー要望）。
@@ -1028,8 +1187,9 @@ function renderResult(ms) {
   const warns = checks.reduce((a, c) => a + c.items.filter(i => i.level === 'warn').length, 0);
 
   const used = {};
-  shifts.forEach(s => { used[s.staffId] = (used[s.staffId] || 0) + (s.end - s.start); });
+  shifts.forEach(s => { if (s.staffId) used[s.staffId] = (used[s.staffId] || 0) + (s.end - s.start); });
   const over = D.staff.filter(s => (used[s.id] || 0) > s.capMin);
+  const empties = shifts.filter(s => !s.staffId).length;
 
   $('result').innerHTML = `
     <div class="kpis" style="margin-top:13px">
@@ -1037,7 +1197,8 @@ function renderResult(ms) {
       <div class="kpi"><span>不足</span><b>${short * D.settings.grid / 60}人×h</b></div>
       <div class="kpi"><span>要対応</span><b>${errs}</b></div>
       <div class="kpi"><span>注意</span><b>${warns}</b></div>
-      <div class="kpi"><span>配置</span><b>${shifts.length}件</b></div>
+      <div class="kpi"><span>配置</span><b>${shifts.length - empties}件</b></div>
+      ${empties ? `<div class="kpi warnbox"><span>空き枠</span><b>${empties}</b></div>` : ''}
     </div>
     <p class="lead">${ms}ミリ秒で作成しました。${
       over.length ? `<b style="color:var(--err)">上限超過 ${over.length}名</b>` : '週の上限を超えた人はいません。'}</p>
@@ -1062,13 +1223,14 @@ function renderSkill() {
     return `<details class="sk">
       <summary><span class="nm">${esc(s.name)}
         <small>${skillText(s)}・${esc(s.type)}・週${s.capMin / 60}h${
-          s.leader ? '・責任者' : ''}${s.closer ? '・締め可' : ''}</small>
+          s.leader ? '・責任者' : ''}${s.opener ? '・オープン可' : ''}${s.closer ? '・締め可' : ''}</small>
       </span></summary>
       <div class="ed">
         <div class="lvrow">
           ${skillTags(s)}
           <span class="lv zero">${esc(s.type)}</span>
           <span class="lv zero">1日 ${dayLenText(s)}${s.dayHours ? '（個別）' : ''}</span>
+          ${dayMaxByText(s) ? `<span class="lv zero">${dayMaxByText(s)}</span>` : ''}
           ${limit < D.settings.closeMin
             ? `<span class="lv warnlv">${hm(limit)}まで</span>` : ''}
         </div>

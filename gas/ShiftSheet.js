@@ -31,7 +31,8 @@ function buildShiftSheet(periodId) {
   var staffById = {};
   staff.forEach(function (s) { staffById[s.staff_id] = s; });
 
-  var shifts = readTable('Shifts', function (r) { return dateKey_(r.period_id) === want; });
+  // 空き枠（人が入っていない枠）は紙には出さない
+  var shifts = readTable('Shifts', function (r) { return dateKey_(r.period_id) === want && String(r.staff_id || '') !== ''; });
   var notes = {};
   readTable('DayNotes').forEach(function (n) { notes[dateKey_(n.date)] = n.text; });
 

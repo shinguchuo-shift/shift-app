@@ -20,6 +20,8 @@ var SHEET_NAME = {
   Requests:     '希望',
   Demand:       '必要人数',
   Frames:       'シフト枠',
+  FramesHall:   'シフト枠（ホール）',
+  FramesKitchen:'シフト枠（キッチン）',
   Rules:        'ルール',
   Shifts:       'シフト',
   DayNotes:     '備考',
@@ -58,10 +60,13 @@ var COLUMNS = {
     ['weekly_cap_min',    '週の上限（時間）'],
     ['leader',            '責任者'],
     ['closer',            '締め作業'],
+    ['opener',            'オープン作業'],
     ['duty',              '担当業務'],
     ['staff_level',       'スタッフレベル'],
     ['day_min_h',         '1日の最短（時間）'],
-    ['day_max_h',         '1日の最長（時間）'],
+    ['day_max_h',         '1日の最長（平日）'],
+    ['day_max_h_we',      '1日の最長（土日）'],
+    ['day_max_h_hol',     '1日の最長（祝日）'],
     ['ng_staff_ids',      '組ませない相手'],
     ['color_hue',         '色'],
     ['memo',              'メモ']
@@ -123,6 +128,22 @@ var COLUMNS = {
     ['kitchen',   'キッチン']
   ],
 
+  // シフト枠をホール・キッチンで分けたもの（2026-12-04 オーナー要望）。1行＝1つの枠と、そこに入れる人数
+  FramesHall: [
+    ['name',      '枠名'],
+    ['day_type',  '曜日区分'],
+    ['start_min', '開始'],
+    ['end_min',   '終了'],
+    ['count',     '人数']
+  ],
+  FramesKitchen: [
+    ['name',      '枠名'],
+    ['day_type',  '曜日区分'],
+    ['start_min', '開始'],
+    ['end_min',   '終了'],
+    ['count',     '人数']
+  ],
+
   Rules: [
     ['rule_key', 'ルールID'],
     ['enabled',  '使う'],
@@ -138,7 +159,8 @@ var COLUMNS = {
     ['start_min',  '開始'],
     ['end_min',    '終了'],
     ['source',     '作り方'],
-    ['updated_at', '更新日時']
+    ['updated_at', '更新日時'],
+    ['frame',      '枠']          // 枠から入った人・空き枠は枠名。空き枠はスタッフIDが空（2026-12-04）
   ],
 
   DayNotes: [
@@ -183,6 +205,8 @@ function keysOf(key) {
 /** 見出し（日本語）→ コードのキー の対応。読むときに使う。 */
 function headerToKey(key) {
   var m = {};
+  var alias = (typeof HEADER_ALIASES !== 'undefined' && HEADER_ALIASES[key]) || {};
+  Object.keys(alias).forEach(function (h) { m[h] = alias[h]; });
   COLUMNS[key].forEach(function (c) { m[c[1]] = c[0]; });
   return m;
 }
@@ -270,7 +294,7 @@ var FRAME_DAY_TYPES = { weekday: '平日', sat: '土曜', sun: '日曜', holiday
 /** 選択肢の値：コード → シートの日本語。シート名ごとに分けている列もある。 */
 var VALUE_MAPS = {
   dow: { 0: '月', 1: '火', 2: '水', 3: '木', 4: '金', 5: '土', 6: '日' },
-  rule_key: { leader: '責任者', peak3: 'ピーク帯', close: '締め', ng: '組み合わせNG', rookie: '研修中' },
+  rule_key: { leader: '責任者', peak3: 'ピーク帯', close: '締め', ng: '組み合わせNG', rookie: '研修中', open: 'オープン' },
   role:     { staff: 'スタッフ', manager: '店長' },
   duty:     { hall: 'ホール', kitchen: 'キッチン', both: '両方', trainee: '研修中' },
   staff_level: STAFF_LEVELS,
@@ -281,7 +305,7 @@ var VALUE_MAPS = {
   method:   { usual: 'いつも通り', custom: '変更あり' },
   day_type: { weekday: '平日', weekend: '土日', holiday: '祝日' },
   level:    { error: '必須', warn: '注意' },
-  source:   { auto: '自動作成', manual: '手直し', added: '手で追加' },
+  source:   { auto: '自動作成', manual: '手直し', added: '手で追加', seat: '手で置いた枠' },
   type:     { setup: '初期設定', error: 'エラー', publish: '確定',
               shiftsheet_overflow: '行あふれ' }
 };
@@ -290,8 +314,16 @@ var VALUE_MAPS = {
 var VALUE_MAPS_BY_SHEET = {
   Log: { type: VALUE_MAPS.type },
   // シフト枠は土曜と日曜を分ける（必要人数シートは「土日」でまとめていた）
-  Frames: { day_type: FRAME_DAY_TYPES }
+  Frames: { day_type: FRAME_DAY_TYPES },
+  FramesHall: { day_type: FRAME_DAY_TYPES },
+  FramesKitchen: { day_type: FRAME_DAY_TYPES }
 };
+
+/**
+ * 前の見出しの名前（移行する前のシートも読めるように）。
+ * 「1日の最長（時間）」は、平日・土日・祝日に分けたときに「1日の最長（平日）」へ名前を変えた（2026-12-04）
+ */
+var HEADER_ALIASES = { Staff: { '1日の最長（時間）': 'day_max_h' } };
 
 /** 数の単位を変える列。分で持っているものを、シートでは時間で見せる。 */
 var UNIT_COLUMNS = {
@@ -309,6 +341,9 @@ function minToHHMM_(v) {
 }
 
 function hhmmToMin_(v) {
+  // シートに「9:00」と手で打つと時刻になり、1日を1とした小数（0.375）で返ってくる
+  if (typeof v === 'number' && v > 0 && v < 2) return Math.round(v * 1440);
+  if (v instanceof Date) return v.getHours() * 60 + v.getMinutes();
   if (typeof v === 'number') return v;            // すでに分ならそのまま
   var t = String(v).trim();
   var m = t.match(/^(\d{1,2}):(\d{2})$/);
@@ -316,7 +351,7 @@ function hhmmToMin_(v) {
 }
 
 /** チェックボックスにする列（TRUE/FALSE の英字を見せない）。 */
-var BOOL_COLUMNS = { active: true, leader: true, closer: true, enabled: true };
+var BOOL_COLUMNS = { active: true, leader: true, closer: true, opener: true, enabled: true };
 
 /** その列に使う変換表を返す。無ければ null。 */
 function valueMapOf(sheetKey, col) {
@@ -386,6 +421,12 @@ function dropdownsOf(sheetKey) {
       day_type: jp('day_type')           // 平日 / 土日 / 祝日
     },
     Frames: {
+      day_type: ['平日', '土曜', '日曜', '祝日']
+    },
+    FramesHall: {
+      day_type: ['平日', '土曜', '日曜', '祝日']
+    },
+    FramesKitchen: {
       day_type: ['平日', '土曜', '日曜', '祝日']
     },
     Rules: {

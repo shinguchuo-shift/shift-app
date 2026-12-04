@@ -18,7 +18,8 @@ const LABELS = {
   peak3: 'ピーク帯はホール・キッチンそれぞれ一人前以上の人を1人以上',
   close: '閉店時は締め作業ができる人を1人以上',
   ng: 'NG組み合わせは同じ時間に入れない',
-  rookie: '研修中・半人前の人は、同じ側に一人前以上がいる時間にだけ入れる'
+  rookie: '研修中・半人前の人は、同じ側に一人前以上がいる時間にだけ入れる',
+  open: '開店時はオープン作業ができる人を1人以上（ファーストはオープン作業ができる人だけ）'
 };
 
 const pad = n => String(n).padStart(2, '0');
@@ -37,8 +38,11 @@ function daysOf(start, end) {
   return out;
 }
 
+// オープン作業は社員4人（見本）。高橋は土日だけ1日5時間まで（見本）
 const staff = F.buildStaff().map((s, i) => ({
-  ...s, role: i === 0 ? 'manager' : 'staff', memo: ''
+  ...s, role: i === 0 ? 'manager' : 'staff', memo: '',
+  opener: ['s02', 's10', 's12', 's20'].includes(s.id),
+  ...(s.id === 's03' ? { dayMin: 180, dayMax: 480, dayMaxBy: { weekday: 480, weekend: 300, holiday: 300 } } : {})
 }));
 const byId = Object.fromEntries(staff.map(s => [s.id, s]));
 const usualAll = F.buildUsual();
@@ -87,14 +91,20 @@ const mgr = {
   },
   demand: input.demand,
   // シフト枠（昼・夕方・夜 × 平日・土曜・日曜）。行番号は見本なので適当
-  frames: ['weekday', 'sat', 'sun'].flatMap((t, k) => [
-    { name: '昼', dayType: t, start: 600, end: 960, hall: t === 'weekday' ? 2 : 3, kitchen: 2 },
+  // ホール・キッチンは別のシート（1行＝枠と人数）。行番号は見本なので適当
+  frames: ['weekday', 'sat', 'sun'].flatMap(t => [
+    { name: '朝', dayType: t, start: 480, end: 660, hall: 1, kitchen: 1 },
+    { name: '昼', dayType: t, start: 660, end: 960, hall: t === 'weekday' ? 2 : 3, kitchen: 2 },
     { name: '夕方', dayType: t, start: 960, end: 1200, hall: 2, kitchen: 2 },
     { name: '夜', dayType: t, start: 1200, end: 1440, hall: 1, kitchen: 1 }
-  ]).map((f, i) => ({ row: i + 2, ...f })),
+  ]).flatMap(f => ['hall', 'kitchen'].map(side => ({
+    side, name: f.name, dayType: f.dayType, start: f.start, end: f.end, count: f[side],
+    hall: side === 'hall' ? f.hall : 0, kitchen: side === 'kitchen' ? f.kitchen : 0
+  }))).map((f, i) => ({ row: i + 2, ...f })),
+  prevClose: [],
   busy,
-  rules: { leader: true, peak3: true, close: true, ng: true, rookie: true },
-  ruleLevels: { leader: 'error', peak3: 'error', close: 'error', ng: 'error', rookie: 'warn' },
+  rules: { leader: true, peak3: true, close: true, ng: true, rookie: true, open: true },
+  ruleLevels: { leader: 'error', peak3: 'error', close: 'error', ng: 'error', rookie: 'warn', open: 'error' },
   ruleLabels: LABELS,
   shifts,
   notes: { '2026-11-02': 'シェイク分解', '2026-11-07': '棚卸し' }

@@ -10,6 +10,9 @@
  *  - ルールの説明文をスキル段階に合わせる
  */
 
+/** ルール「オープン」の説明文（2026-12-04）。 */
+var RULE_LABEL_OPEN = '開店時はオープン作業ができる人を1人以上（ファーストはオープン作業ができる人だけ）';
+
 /** ルールの説明文（2026-11-15 前半：スキル段階のとき）。 */
 var RULE_LABELS_V2 = {
   peak3: 'ピーク帯はホール・キッチンそれぞれレベル2以上の人を1人以上',
@@ -83,10 +86,27 @@ function migrateV2() {
     done.push('繁忙期シートを作りました（空。期間と増やす人数を書いてください）');
   }
 
-  // 4b. シフト枠シート（2026-11-29）。はじめの人数は今の必要人数シートから拾う（あとで店長が直す）
-  if (!ss.getSheetByName(tabOf('Frames'))) {
-    writeTable('Frames', defaultFrameRows_(readTable('Demand'), readSettings()));
-    done.push('シフト枠シートを作りました（朝・昼・夕方・夜。人数は今の必要人数から入れたので、時間と人数を直してください）');
+  // 4b. シフト枠シート（2026-11-29）→ ホール・キッチンの2枚に分ける（2026-12-04 オーナー要望）。
+  //     前の「シフト枠」があればその中身を分け、無ければ今の必要人数から朝・昼・夕方・夜の枠を作る
+  if (!ss.getSheetByName(tabOf('FramesHall')) && !ss.getSheetByName(tabOf('FramesKitchen'))) {
+    var oldSh = ss.getSheetByName(tabOf('Frames'));
+    var src = oldSh
+      ? readTable('Frames').map(function (r) { return [r.name, r.day_type, r.start_min, r.end_min, r.hall, r.kitchen]; })
+      : defaultFrameRows_(readTable('Demand'), readSettings());
+    var cnt = splitFrameRows_(src);
+    if (oldSh) {
+      // 前のシートは消さずに名前だけ変える（中身を見比べられるように。アプリはもう使わない）
+      oldSh.setName(tabOf('Frames') + '（旧・使っていません）');
+      done.push('シフト枠：「シフト枠（ホール）」「シフト枠（キッチン）」の2枚に分けました（ホール' + cnt.hall + '枠・キッチン' + cnt.kitchen + '枠）。前のシートは「シフト枠（旧・使っていません）」として残しています');
+    } else {
+      done.push('シフト枠：「シフト枠（ホール）」「シフト枠（キッチン）」を作りました（朝・昼・夕方・夜。人数は今の必要人数から入れたので、時間と人数を直してください）');
+    }
+  }
+
+  // 4c. ルール：オープン（開店時はオープン作業ができる人を1人以上）。2026-12-04
+  if (!readTable('Rules').some(function (r) { return r.rule_key === 'open'; })) {
+    appendRowsByHeader_('Rules', [{ rule_key: 'open', enabled: true, level: 'error', label: RULE_LABEL_OPEN }]);
+    done.push('ルール：「' + RULE_LABEL_OPEN + '」を足しました（スタッフシートの「オープン作業」にチェックを付けた人がいるときだけ見ます）');
   }
 
   // 5. ルールの説明文
@@ -217,7 +237,8 @@ function migrateStaffColumns_(sh) {
 
   // C. 「1日の勤務時間」が無ければ、スタッフレベルの右に差し込む（空＝レベルの既定）
   var cl = h.indexOf('スタッフレベル') + 1;
-  if (cl && h.indexOf('1日の勤務時間') < 0) {
+  // すでに「1日の最短（時間）」に分けてあるシートには足さない（以前は毎回、空の列が足されていた）
+  if (cl && h.indexOf('1日の勤務時間') < 0 && h.indexOf('1日の最短（時間）') < 0) {
     sh.insertColumnAfter(cl);
     var col = sh.getRange(1, cl + 1, sh.getMaxRows(), 1);
     col.clearDataValidations();
@@ -264,6 +285,48 @@ function migrateStaffColumns_(sh) {
       sh.getRange(2, cc, n, 1).setValues(named);
       done.push('スタッフ：「色」を数字から色の名前にしました（' + changedColor + '人。プルダウンで選べて、セルにその色が付きます）');
     }
+  }
+
+  // C2. 上の不具合で足されてしまった、中身が空の「1日の勤務時間」の列を片付ける（最短・最長の列があるときだけ）
+  var cStray = h.indexOf('1日の勤務時間') + 1;
+  if (cStray && h.indexOf('1日の最短（時間）') >= 0) {
+    var sv = n ? sh.getRange(2, cStray, n, 1).getValues() : [];
+    if (sv.every(function (x) { return x[0] === '' || x[0] === null; })) {
+      sh.deleteColumn(cStray);
+      done.push('スタッフ：中身が空の「1日の勤務時間」の列を消しました（「1日の最短」「1日の最長」の列を使います）');
+      h = head();
+    }
+  }
+
+  // F. 「オープン作業」（チェック）。締め作業の右に差し込む（2026-12-04 オーナー要望）
+  var cClose = h.indexOf('締め作業') + 1;
+  if (cClose && h.indexOf('オープン作業') < 0) {
+    sh.insertColumnAfter(cClose);
+    var oc = sh.getRange(1, cClose + 1, sh.getMaxRows(), 1);
+    oc.clearDataValidations();
+    sh.getRange(1, cClose + 1).setValue('オープン作業');
+    if (n) {
+      sh.getRange(2, cClose + 1, n, 1).insertCheckboxes();
+      // 空の行（スタッフIDが無い行）はチェックボックスを外しておく
+      for (var q = 0; q < n; q++) if (blank(q)) sh.getRange(q + 2, cClose + 1).removeCheckboxes();
+    }
+    done.push('スタッフ：「オープン作業」の列を足しました（締め作業の右。オープンができる人にチェックを付けてください。だれにも付いていないうちは、今までどおり誰でも開店から入れます）');
+    h = head();
+  }
+
+  // G. 「1日の最長（時間）」→「1日の最長（平日）」＋「（土日）」「（祝日）」の3列（2026-12-04 オーナー要望）。
+  //    はじめは3列とも今の値（空なら空＝レベルの既定）
+  var cMax = h.indexOf('1日の最長（時間）') + 1;
+  if (cMax && h.indexOf('1日の最長（平日）') < 0) {
+    var mv = n ? sh.getRange(2, cMax, n, 1).getValues() : [];
+    sh.insertColumnsAfter(cMax, 2);
+    var two = sh.getRange(1, cMax + 1, sh.getMaxRows(), 2);
+    two.clearDataValidations();
+    two.setNumberFormat('@');
+    sh.getRange(1, cMax, 1, 3).setValues([['1日の最長（平日）', '1日の最長（土日）', '1日の最長（祝日）']]);
+    if (n) sh.getRange(2, cMax + 1, n, 2).setValues(mv.map(function (x) { var v = x[0] === null ? '' : x[0]; return [v, v]; }));
+    done.push('スタッフ：「1日の最長」を平日・土日・祝日の3列に分けました（はじめは3列とも今の値。空ならレベルの既定）');
+    h = head();
   }
 
   // プルダウンと色の背景は毎回かけ直す（何回やっても同じ）
@@ -358,4 +421,24 @@ function defaultFrameRows_(demand, st) {
     });
   });
   return rows;
+}
+
+/**
+ * シフト枠の行（[枠名, 曜日区分, 開始, 終了, ホール人数, キッチン人数]）を、
+ * 「シフト枠（ホール）」「シフト枠（キッチン）」の2枚に分けて書く（新しいシートだけに使う）。
+ * 人数が0の側には行を作らない。開始・終了の列は全体を書式なしテキストにする（「9:00」が時刻に化けないように）
+ */
+function splitFrameRows_(rows) {
+  var hall = [], kitchen = [];
+  rows.forEach(function (r) {
+    if (Number(r[4]) > 0) hall.push([r[0], r[1], r[2], r[3], Number(r[4])]);
+    if (Number(r[5]) > 0) kitchen.push([r[0], r[1], r[2], r[3], Number(r[5])]);
+  });
+  writeTable('FramesHall', hall);
+  writeTable('FramesKitchen', kitchen);
+  ['FramesHall', 'FramesKitchen'].forEach(function (k) {
+    textWholeColumn_(k, 'start_min');
+    textWholeColumn_(k, 'end_min');
+  });
+  return { hall: hall.length, kitchen: kitchen.length };
 }

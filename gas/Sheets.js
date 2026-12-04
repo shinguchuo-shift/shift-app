@@ -286,7 +286,8 @@ function applyColorPalette_(sh, i, rows) {
 /** プルダウンを付けるシートすべてにかける。 */
 function applyAllDropdowns() {
   var done = [];
-  ['Staff', 'Periods', 'Demand', 'Rules'].forEach(function (k) {
+  ['Staff', 'Periods', 'Demand', 'Rules', 'FramesHall', 'FramesKitchen'].forEach(function (k) {
+    if (!book().getSheetByName(tabOf(k))) return;
     var n = applyDropdowns(k);
     if (n) done.push(tabOf(k) + '（' + n + '列）');
   });

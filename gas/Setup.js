@@ -61,7 +61,8 @@ function setupSampleData() {
       i === 0 ? 'manager' : 'staff',       // 1人目を店長役にしておく
       true, '',                             // active / line_user_id
       newInviteCode(), '',               // invite_code / invite_expires_at
-      s.capMin, s.leader, s.closer, s.duty, s.level, '', '',   // 1日の最短・最長（空＝レベルの既定）
+      s.capMin, s.leader, s.closer, !!s.opener, s.duty, s.level,
+      '', '', '', '',                       // 1日の最短・最長（平日・土日・祝日）。空＝レベルの既定
       (s.ng || []).join(','), s.colorHue, ''
     ];
   }));
@@ -129,7 +130,8 @@ function setupSampleData() {
   writeTable('Demand', demandRows);
 
   // --- シフト枠（自動作成はこちらを使う。人数は必要人数の見本から） ---
-  writeTable('Frames', defaultFrameRows_(readTable('Demand'), readSettings()));
+  // ホールとキッチンで別のシート（2026-12-04 オーナー要望）
+  splitFrameRows_(defaultFrameRows_(readTable('Demand'), readSettings()));
 
   // --- Rules ---
   writeTable('Rules', [
@@ -137,7 +139,8 @@ function setupSampleData() {
     ['peak3', true, 'error', RULE_LABELS_V2.peak3],
     ['close', true, 'error', '閉店時は締め作業ができる人を1人以上'],
     ['ng', true, 'error', 'NG組み合わせは同じ時間に入れない'],
-    ['rookie', true, 'warn', RULE_LABELS_V2.rookie]
+    ['rookie', true, 'warn', RULE_LABELS_V2.rookie],
+    ['open', true, 'error', RULE_LABEL_OPEN]
   ]);
 
   // --- Shifts（叩き台を作った結果） ---

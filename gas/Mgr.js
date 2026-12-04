@@ -9,10 +9,10 @@ function mgrLoad(req, p) {
   // この画面で要るシートを、通信1回でまとめて読む。
   // 1枚ずつ読むと10枚で3秒ほどかかる（docs/03「速さについて」）。
   // シフト枠は移行前だと無い。無いシートを混ぜると batchGet が丸ごと失敗するので、あるときだけ足す
-  var hasFrames = !!book().getSheetByName(tabOf('Frames'));
+  var frameKeys = ['Frames', 'FramesHall', 'FramesKitchen'].filter(function (k) { return !!book().getSheetByName(tabOf(k)); });
   prefetchTables(['Settings', 'Staff', 'Periods',
                   'Submissions', 'Requests', 'Demand', 'Rules', 'Shifts', 'DayNotes',
-                  'Holidays', 'BusyPeriods'].concat(hasFrames ? ['Frames'] : []));
+                  'Holidays', 'BusyPeriods'].concat(frameKeys));
 
   requireManager(req);
 
@@ -43,12 +43,15 @@ function mgrLoad(req, p) {
       id: s.staff_id, name: s.name, type: s.type, role: s.role,
       capMin: Number(s.weekly_cap_min) || 0,
       leader: s.leader === true, closer: s.closer === true,
+      opener: s.opener === true,                  // オープン作業（2026-12-04）
       duty: s.duty || 'both',
       // スタッフレベル（1 半人前／2 一人前／3 ベテラン）。空なら一人前
       level: Number(s.staff_level) || 2,
       // 1日の勤務時間（分）。スタッフの欄が空ならレベルの既定
       dayMin: dayLenOfStaff_(s, levelHours).min,
       dayMax: dayLenOfStaff_(s, levelHours).max,
+      // 平日・土日・祝日ごとの1日の最長（分）。土日・祝日の欄が空なら平日と同じ（2026-12-04 オーナー要望）
+      dayMaxBy: dayMaxByOf_(s, levelHours),
       // スタッフの欄に最短・最長のどちらかが入っていれば「個別」と出す
       dayHours: hasDayHours_(s) ? 'custom' : '',
       ng: String(s.ng_staff_ids || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean),
@@ -187,10 +190,20 @@ function mgrLoad(req, p) {
   var shifts = readTable('Shifts', function (r) { return String(r.period_id) === want; })
     .map(function (r) {
       return {
-        date: dateKey_(r.date), staffId: r.staff_id, side: r.side,
-        start: Number(r.start_min), end: Number(r.end_min), source: r.source
+        date: dateKey_(r.date), staffId: String(r.staff_id || ''), side: r.side,
+        start: Number(r.start_min), end: Number(r.end_min), source: r.source,
+        frame: String(r.frame || '')                  // 枠名。スタッフIDが空なら空き枠
       };
     });
+
+  // 前の週の最終日にラスト（閉店まで）だった人。この週の初日のオープンに入れないため
+  var prevDay = new Date(dateKey_(period.start_date) + 'T00:00:00');
+  prevDay.setDate(prevDay.getDate() - 1);
+  var prevKey = dateKey_(prevDay);
+  var closeMin0 = Number(st.close_min) || 1440;
+  var prevClose = readTable('Shifts', function (r) {
+    return dateKey_(r.date) === prevKey && r.staff_id && Number(r.end_min) >= closeMin0;
+  }).map(function (r) { return String(r.staff_id); });
 
   var notes = {};
   readTable('DayNotes').forEach(function (r) { notes[dateKey_(r.date)] = r.text; });
@@ -255,52 +268,83 @@ function mgrLoad(req, p) {
     }),
     days: days, slots: slots,
     staff: staff, requests: requests, submissions: submissions,
-    demand: demand, frames: frames, busy: busy, rules: rules, ruleLevels: ruleLevels, ruleLabels: ruleLabels,
+    demand: demand, frames: frames, prevClose: prevClose, busy: busy, rules: rules, ruleLevels: ruleLevels, ruleLabels: ruleLabels,
     shifts: shifts, notes: notes,
     // 開発中の切り分け用。Phase 3 で消す
     _debug: { serverMs: Date.now() - _t0, prefetch: _lastPrefetch }
   };
 }
 
-/** シフト枠シートを画面用の形で読む。曜日区分か時刻が読めない行は飛ばす。 */
+/**
+ * シフト枠を画面用の形で読む。曜日区分か時刻が読めない行は飛ばす。
+ * 2026-12-04 からは「シフト枠（ホール）」「シフト枠（キッチン）」の2枚（1行＝枠と人数）。
+ * まだ移行していないシートでは、前の「シフト枠」（ホール・キッチンの人数が1行に並ぶ）を読む。
+ * 画面と自動作成には {row, side, name, dayType, start, end, count, hall, kitchen} で渡す（hall/kitchen はどちらかが0）
+ */
 function readFrames_() {
-  return readTable('Frames', function (r) {
+  var ok = function (r) {
     return r.day_type !== '' && FRAME_DAY_TYPES[r.day_type] !== undefined
       && isFinite(Number(r.start_min)) && isFinite(Number(r.end_min)) && Number(r.end_min) > Number(r.start_min);
-  }).map(function (r) {
-    return {
-      row: r._row, name: String(r.name || ''), dayType: r.day_type,
-      start: Number(r.start_min), end: Number(r.end_min),
-      hall: Math.max(0, Number(r.hall) || 0), kitchen: Math.max(0, Number(r.kitchen) || 0)
-    };
+  };
+  var split = !!(book().getSheetByName(tabOf('FramesHall')) || book().getSheetByName(tabOf('FramesKitchen')));
+  if (!split) {
+    var out = [];
+    readTable('Frames', ok).forEach(function (r) {
+      ['hall', 'kitchen'].forEach(function (side) {
+        var n = Math.max(0, Number(r[side]) || 0);
+        if (n) out.push(frameObj_(side, r, n, null));
+      });
+    });
+    return out;
+  }
+  var list = [];
+  [['FramesHall', 'hall'], ['FramesKitchen', 'kitchen']].forEach(function (x) {
+    if (!book().getSheetByName(tabOf(x[0]))) return;
+    readTable(x[0], ok).forEach(function (r) {
+      list.push(frameObj_(x[1], r, Math.max(0, Number(r.count) || 0), r._row));
+    });
   });
+  return list;
+}
+
+function frameObj_(side, r, n, row) {
+  return {
+    row: row, side: side, name: String(r.name || ''), dayType: r.day_type,
+    start: Number(r.start_min), end: Number(r.end_min), count: n,
+    hall: side === 'hall' ? n : 0, kitchen: side === 'kitchen' ? n : 0
+  };
 }
 
 /**
- * シフト枠を保存する（店長画面 → シフト枠シート）。
+ * シフト枠を保存する（店長画面 → シフト枠（ホール）・シフト枠（キッチン）シート）。
  * シートは書き直さない。今ある行は変わったセルだけ直し、新しい枠は下に足し、消した枠は行ごと消す。
  * 画面を開いたあとにシートの行がずれていたら（別の端末で消した・並べ替えた）、違う行を直したり消したりしないよう止める。
- * @param {{frames: Array<{row?,orig?,name,dayType,start,end,hall,kitchen}>, deleted: Array<{row,orig}>}} p
+ * @param {{frames: Array<{row?,orig?,side,name,dayType,start,end,count}>, deleted: Array<{row,side,orig}>}} p
  *   orig は画面を開いたときの {name, dayType, start, end}。シートの行がまだそのままかを確かめるのに使う
  */
 function mgrSaveFrames(req, p) {
   requireManager(req);
   var st = readSettings();
   var open = Number(st.open_min) || 480, close = Number(st.close_min) || 1440;
+  var keyOf = { hall: 'FramesHall', kitchen: 'FramesKitchen' };
+  var keys = ['name', 'day_type', 'start_min', 'end_min', 'count'];
 
-  var sh = sheetOf('Frames');
-  if (sh.getLastRow() < 1) throw apiError('badSheet', 'シフト枠シートがありません。メニュー「アプリの更新に合わせてシートを直す」を先に実行してください');
-  var header = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) { return String(h).trim(); });
-  var colOf = function (k) { return header.indexOf(headerOf('Frames')[keysOf('Frames').indexOf(k)]) + 1; };
-  var keys = ['name', 'day_type', 'start_min', 'end_min', 'hall', 'kitchen'];
-  keys.forEach(function (k) { if (!colOf(k)) throw apiError('badSheet', 'シフト枠シートの見出しが見つかりません：' + headerOf('Frames')[keysOf('Frames').indexOf(k)]); });
-
-  var have = {};
-  readTable('Frames').forEach(function (r) { have[r._row] = r; });
+  var sheets = {};
+  ['hall', 'kitchen'].forEach(function (side) {
+    var k = keyOf[side];
+    var sh = book().getSheetByName(tabOf(k));
+    if (!sh || sh.getLastRow() < 1) throw apiError('badSheet', tabOf(k) + 'シートがありません。メニュー「アプリの更新に合わせてシートを直す」を先に実行してください');
+    var header = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) { return String(h).trim(); });
+    var colOf = function (c) { return header.indexOf(headerOf(k)[keysOf(k).indexOf(c)]) + 1; };
+    keys.forEach(function (c) { if (!colOf(c)) throw apiError('badSheet', tabOf(k) + 'シートの見出しが見つかりません：' + headerOf(k)[keysOf(k).indexOf(c)]); });
+    var have = {};
+    readTable(k).forEach(function (r) { have[r._row] = r; });
+    sheets[side] = { key: k, sh: sh, colOf: colOf, have: have };
+  });
 
   // その行が、画面を開いたときと同じ枠か
-  var same = function (row, o) {
-    var r = have[row];
+  var same = function (side, row, o) {
+    var r = sheets[side] && sheets[side].have[row];
     return !!(r && o && String(r.name) === String(o.name) && r.day_type === o.dayType
       && Number(r.start_min) === Number(o.start) && Number(r.end_min) === Number(o.end));
   };
@@ -309,41 +353,44 @@ function mgrSaveFrames(req, p) {
   };
 
   // 先に全部確かめてから書く（途中で止まって半分だけ直る、を避ける）
-  var dels = (p.deleted || []).filter(function (d) { return d && d.row; });
-  dels.forEach(function (d) { if (!same(d.row, d.orig)) throw moved(); });
-  (p.frames || []).forEach(function (f) { if (f.row && f.orig && !same(f.row, f.orig)) throw moved(); });
+  var dels = (p.deleted || []).filter(function (d) { return d && d.row && sheets[d.side]; });
+  dels.forEach(function (d) { if (!same(d.side, d.row, d.orig)) throw moved(); });
+  (p.frames || []).forEach(function (f) { if (f.row && f.orig && !same(f.side, f.row, f.orig)) throw moved(); });
 
-  var add = [], changed = 0;
+  var add = { hall: [], kitchen: [] }, changed = 0;
   (p.frames || []).forEach(function (f) {
+    var side = f.side === 'kitchen' ? 'kitchen' : 'hall';
     var v = {
       name: String(f.name || '').slice(0, 20),
       day_type: FRAME_DAY_TYPES[f.dayType] !== undefined ? f.dayType : 'weekday',
       start_min: Math.round(Number(f.start)), end_min: Math.round(Number(f.end)),
-      hall: Math.max(0, Math.round(Number(f.hall) || 0)),
-      kitchen: Math.max(0, Math.round(Number(f.kitchen) || 0))
+      count: Math.max(0, Math.round(Number(f.count) || 0))
     };
     if (!(v.start_min >= open && v.end_min <= close && v.end_min > v.start_min)) {
       throw apiError('badFrame', '枠「' + v.name + '」の時間が営業時間の外か、終わりが始まりより前です');
     }
-    var old = f.row ? have[f.row] : null;
-    if (!old) { add.push(v); return; }
+    var S = sheets[side];
+    var old = f.row ? S.have[f.row] : null;
+    if (!old) { add[side].push(v); return; }
     keys.forEach(function (k) {
       if (String(old[k]) === String(v[k])) return;
-      var c = sh.getRange(old._row, colOf(k));
+      var c = S.sh.getRange(old._row, S.colOf(k));
       if (k === 'start_min' || k === 'end_min' || k === 'day_type') c.setNumberFormat('@');
-      c.setValue(toSheetValue('Frames', k, v[k]));
+      c.setValue(toSheetValue(S.key, k, v[k]));
       changed++;
     });
   });
   // 消すのは下の行から（上から消すと、その下の行番号がずれる）
-  dels.map(function (d) { return Number(d.row); })
-    .filter(function (r, i, a) { return r > 1 && a.indexOf(r) === i; })
-    .sort(function (a, b) { return b - a; })
-    .forEach(function (r) { sh.deleteRow(r); });
-  appendRowsByHeader_('Frames', add);
-  invalidateTable('Frames');
+  ['hall', 'kitchen'].forEach(function (side) {
+    dels.filter(function (d) { return d.side === side; }).map(function (d) { return Number(d.row); })
+      .filter(function (r, i, a) { return r > 1 && a.indexOf(r) === i; })
+      .sort(function (a, b) { return b - a; })
+      .forEach(function (r) { sheets[side].sh.deleteRow(r); });
+    appendRowsByHeader_(sheets[side].key, add[side]);
+    invalidateTable(sheets[side].key);
+  });
   // 足した行の行番号を画面に返す（返さないと、もう一度保存したとき同じ枠がまた足される）
-  return { changed: changed, added: add.length, deleted: dels.length, frames: readFrames_() };
+  return { changed: changed, added: add.hall.length + add.kitchen.length, deleted: dels.length, frames: readFrames_() };
 }
 
 /** 叩き台・手直し結果を丸ごと保存する。 */
@@ -374,7 +421,12 @@ function mgrSaveShifts(req, p) {
 
   var at = new Date();
   (p.shifts || []).forEach(function (s) {
-    rows.push([want, dateKey_(s.date), s.staffId, s.side, s.start, s.end, s.source || 'auto', at]);
+    // 空き枠（人が入っていない枠）はスタッフIDを空のまま残す（2026-12-04）
+    var v = {
+      period_id: want, date: dateKey_(s.date), staff_id: String(s.staffId || ''), side: s.side,
+      start_min: s.start, end_min: s.end, source: s.source || 'auto', updated_at: at, frame: String(s.frame || '')
+    };
+    rows.push(head.map(function (k) { return v[k] === undefined ? '' : v[k]; }));
   });
   // writeTable は (シート, 中身) の2つ。以前は見出しも渡していて、保存が毎回エラーになっていた（2026-11-29 修正）
   writeTable('Shifts', rows);
@@ -650,4 +702,14 @@ function mgrSaveDemand(req, p) {
   appendRowsByHeader_('Demand', add);
   invalidateTable('Demand');
   return { changed: changed, added: add.length };
+}
+
+/**
+ * 平日・土日・祝日ごとの1日の最長（分）。
+ * 平日は「1日の最長（平日）」（前の「1日の最長（時間）」）かレベルの既定。土日・祝日の欄が空なら平日と同じ。
+ */
+function dayMaxByOf_(s, levelHours) {
+  var base = dayLenOfStaff_(s, levelHours).max;
+  var of = function (v) { var n = hoursNum_(v); return n === null ? base : Math.round(n * 60); };
+  return { weekday: base, weekend: of(s.day_max_h_we), holiday: of(s.day_max_h_hol) };
 }

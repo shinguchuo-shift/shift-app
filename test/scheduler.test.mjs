@@ -481,3 +481,127 @@ test('シフト枠：閉店までの枠を先に埋める（夜まで出られ�
   const o = got.find(x => x.staffId === other.id);
   assert.ok(o && o.start === 960 && o.end === 1200, '締めができない人が夕方に入っていない');
 });
+
+/* ---------- 2026-12-04 オーナー要望：日付ごとの枠・オープン・前日ラスト・曜日区分の上限 ---------- */
+const OPEN = SLOTS[0];
+
+import { fillSeats, expandFrames, generateWithSeats, canOpen, dayKind } from '../web/js/scheduler.js';
+
+const seat = (date, side, start, end, frame = '昼') => ({ date, staffId: '', side, start, end, frame, source: 'auto' });
+
+test('枠：希望が枠をまるごと含めば入る（9時間の希望でも6時間の枠に入る）', () => {
+  const input = buildInput();
+  // 金曜 10-16 のホール枠。清水（s20 社員・ベテラン・ホール）の希望は 8-16
+  input.requests.s20['2026-11-06'] = { start: 8 * 60, end: 17 * 60 };
+  const out = fillSeats(input, [seat('2026-11-06', 'hall', 600, 960)]);
+  const x = out.find(s => s.staffId);
+  assert.ok(x, '誰も入っていない');
+  assert.equal(x.start, 600); assert.equal(x.end, 960);
+  const r = input.requests[x.staffId]['2026-11-06'];
+  assert.ok(r.start <= 600 && r.end >= 960);
+});
+
+test('枠：同じように入れるならベテランが先', () => {
+  const input = buildInput();
+  // 月曜 9-15 のホール枠。佐藤（一人前・ホール）と清水（ベテラン・ホール）の両方が出られる
+  input.requests.s01['2026-11-02'] = { start: 540, end: 900 };
+  input.requests.s20['2026-11-02'] = { start: 480, end: 960 };
+  for (const id of Object.keys(input.requests)) if (!['s01', 's20'].includes(id)) delete input.requests[id]['2026-11-02'];
+  const out = fillSeats(input, [seat('2026-11-02', 'hall', 540, 900)]);
+  assert.equal(out.find(s => s.staffId).staffId, 's20');
+});
+
+test('枠：一部しか入れないときは、残りの時間を空き枠のまま残す', () => {
+  const input = buildInput();
+  for (const id of Object.keys(input.requests)) delete input.requests[id]['2026-11-04'];
+  input.requests.s20['2026-11-04'] = { start: 600, end: 840 };          // 10-14 しか出られない
+  const out = fillSeats(input, [seat('2026-11-04', 'hall', 600, 1020)]); // 10-17 の枠
+  const got = out.filter(s => s.date === '2026-11-04');
+  assert.ok(got.some(s => s.staffId === 's20' && s.start === 600 && s.end === 840));
+  assert.ok(got.some(s => !s.staffId && s.start === 840 && s.end === 1020), '残りの 14-17 が空き枠で残っていない');
+});
+
+test('枠：曜日区分の枠を日付ごとの空き枠に広げ、人数ぶん置く', () => {
+  const input = buildInput({ frames: [{ name: '朝', dayType: 'weekday', start: 480, end: 660, hall: 2, kitchen: 1 }] });
+  const seats = expandFrames(input).filter(s => s.date === '2026-11-02');
+  assert.equal(seats.filter(s => s.side === 'hall').length, 2);
+  assert.equal(seats.filter(s => s.side === 'kitchen').length, 1);
+  assert.ok(seats.every(s => !s.staffId && s.frame === '朝'));
+});
+
+test('枠：シフト表に置いた枠がその日の必要人数になる', () => {
+  const input = buildInput();
+  input.seats = [seat('2026-11-02', 'hall', 600, 720), seat('2026-11-02', 'hall', 600, 660)];
+  const i10 = SLOTS.indexOf(600), i11 = SLOTS.indexOf(660), i12 = SLOTS.indexOf(720);
+  assert.equal(needAt(input, DAYS[0], 'hall', i10), 2);
+  assert.equal(needAt(input, DAYS[0], 'hall', i11), 1);
+  assert.equal(needAt(input, DAYS[0], 'hall', i12), 0);
+  assert.equal(needAt(input, DAYS[0], 'kitchen', i10), 0);
+});
+
+test('オープン：チェックのある人がいれば、開店から入るのはその人たちだけ', () => {
+  const input = buildInput();
+  input.staff = input.staff.map(s => ({ ...s, opener: ['s02', 's10', 's12', 's20'].includes(s.id) }));
+  for (const x of generate(input)) {
+    if (x.start === OPEN) assert.ok(byId(input, x.staffId).opener, `${x.staffId} が ${x.date} 開店から入っている`);
+  }
+  const seats = generateWithSeats({ ...input, frames: [{ name: '朝', dayType: 'weekday', start: 480, end: 720, hall: 1, kitchen: 1 }] });
+  for (const x of seats) if (x.staffId && x.start === OPEN) assert.ok(byId(input, x.staffId).opener);
+});
+
+test('オープン：まだ誰にもチェックが無ければ、誰でも開店から入れる', () => {
+  const input = buildInput();
+  assert.ok(input.staff.every(s => canOpen(s, input)));
+});
+
+test('前日ラストの人は、翌日のオープンに入らない', () => {
+  const input = buildInput();
+  const sh = generate(input);
+  const byDay = d => sh.filter(x => x.date === d);
+  for (let i = 1; i < DAYS.length; i++) {
+    const closers = byDay(DAYS[i - 1].date).filter(x => x.end === CLOSE_MIN).map(x => x.staffId);
+    for (const x of byDay(DAYS[i].date)) {
+      if (x.start === OPEN) assert.ok(!closers.includes(x.staffId), `${x.staffId} が ${DAYS[i - 1].date} ラスト → ${x.date} オープン`);
+    }
+  }
+});
+
+test('前日ラスト：前の週の最終日にラストだった人は、週の初日のオープンに入らない', () => {
+  const input = buildInput();
+  // 月曜の 8時から出られる人を作っておく
+  input.requests.s12[DAYS[0].date] = { start: OPEN, end: 960 };
+  input.requests.s02[DAYS[0].date] = { start: OPEN, end: 960 };
+  const all = input.staff.map(s => s.id);
+  // 全員が前の週の日曜にラストだったことにすると、月曜の開店から入る人はいない
+  for (const x of generate({ ...input, prevClose: all })) assert.ok(!(x.date === DAYS[0].date && x.start === OPEN), `${x.staffId} が月曜オープン`);
+  // 前の週の情報が無ければ入る
+  assert.ok(generate(input).some(x => x.date === DAYS[0].date && x.start === OPEN));
+});
+
+test('前日ラスト→翌日オープンを手で入れると、チェックに注意が出る', () => {
+  const input = buildInput();
+  const shifts = [
+    { date: DAYS[0].date, staffId: 's02', side: 'kitchen', start: 1200, end: CLOSE_MIN },
+    { date: DAYS[1].date, staffId: 's02', side: 'kitchen', start: OPEN, end: 720 }
+  ];
+  const c = checks(input, shifts, DAYS[1].date).find(x => x.kind === '前日ラスト');
+  assert.ok(c && c.level === 'warn');
+});
+
+test('1日の最長：平日・土日・祝日で違う上限を守る', () => {
+  const input = buildInput();
+  // 全員、平日8時間・土日4時間・祝日5時間まで
+  input.staff = input.staff.map(s => ({ ...s, dayMin: 180, dayMax: 480, dayMaxBy: { weekday: 480, weekend: 240, holiday: 300 } }));
+  for (const x of generate(input)) {
+    const d = DAYS.find(y => y.date === x.date);
+    const lim = { weekday: 480, weekend: 240, holiday: 300 }[dayKind(d)];
+    assert.ok(x.end - x.start <= lim, `${x.staffId} ${x.date} が ${(x.end - x.start) / 60}時間（上限 ${lim / 60}）`);
+  }
+});
+
+test('1日の最長：土日の上限が最短より短ければ、最短を上限に合わせる', () => {
+  const input = buildInput();
+  const s = { ...input.staff[0], dayMin: 300, dayMax: 480, dayMaxBy: { weekday: 480, weekend: 240, holiday: 480 } };
+  assert.deepEqual(dayLenOf(s, input, DAYS[5]), { min: 240, max: 240 });
+  assert.deepEqual(dayLenOf(s, input, DAYS[0]), { min: 300, max: 480 });
+});
