@@ -642,22 +642,21 @@ function openSeatPanel(i) {
 
   const sideBtns = ['hall', 'kitchen'].map(x =>
     `<button class="btn sm ${seat.side === x ? '' : 'ghost'}" data-sside="${x}">${SIDE[x]}</button>`).join('');
-  openPanel(`空き枠　${day.label}（${day.wd}）${hm(seat.start)}〜${hm(seat.end)}${seat.frame ? `（${seat.frame}）` : ''}`, `
-    <p class="lead">枠に入れる人を選んでください。希望が枠をまるごと含む人を、ベテランから順に出しています。</p>
-    <label class="switch"><input type="checkbox" id="pAll" ${showAll ? 'checked' : ''}>
-      希望が合わない人・出していない人も出す</label>
-    <div class="cands">${rows || '<p class="state">この枠に入れる人がいません。上のチェックを入れると全員から選べます。</p>'}</div>
-    <details class="box" style="margin-top:10px"><summary>枠の時間・ホール/キッチンを変える／枠を消す</summary>
+  openPanel(`空き枠　${day.label}（${day.wd}）${seat.frame ? `（${seat.frame}）` : ''}`, `
+    <div class="box seat-time">
+      <p class="eyebrow">枠の時間（変えるとすぐ表に入ります）</p>
       <div class="frow">
         <label>開始<select id="sStart">${timeOptions(openMin, closeMin - grid, seat.start)}</select></label>
         <label>終了<select id="sEnd">${timeOptions(openMin + grid, closeMin, seat.end)}</select></label>
+        <span class="sidepick">${sideBtns}</span>
       </div>
-      <div class="frow">${sideBtns}</div>
-      <div class="acts">
-        <button class="btn sm" id="sOk">この枠にする</button>
-        <button class="btn sm ghost danger" id="sDel">枠を消す</button>
-      </div>
-    </details>`);
+      <p class="lead" id="sWarn"></p>
+      <button class="btn sm ghost danger" id="sDel">枠を消す</button>
+    </div>
+    <p class="lead">枠に入れる人を選んでください。希望が枠をまるごと含む人を、ベテランから順に出しています。</p>
+    <label class="switch"><input type="checkbox" id="pAll" ${showAll ? 'checked' : ''}>
+      希望が合わない人・出していない人も出す</label>
+    <div class="cands">${rows || '<p class="state">この枠に入れる人がいません。上のチェックを入れると全員から選べます。</p>'}</div>`);
 
   $('pAll').onchange = e => { showAll = e.target.checked; openSeatPanel(i); };
   document.querySelectorAll('.cand').forEach(b => b.onclick = () => {
@@ -667,17 +666,22 @@ function openSeatPanel(i) {
     changed();
     toast(`${s.name}さんを ${hm(seat.start)}〜${hm(seat.end)} の枠に入れました`);
   });
-  let side = seat.side;
-  document.querySelectorAll('[data-sside]').forEach(b => b.onclick = () => {
-    side = b.dataset.sside;
-    document.querySelectorAll('[data-sside]').forEach(x => x.className = 'btn sm' + (x.dataset.sside === side ? '' : ' ghost'));
-  });
-  $('sOk').onclick = () => {
+  // 時間・ホール/キッチンを変えたら、すぐ枠に入れて、表と入れる人の候補を描き直す
+  const apply = () => {
     const a = Number($('sStart').value), b = Number($('sEnd').value);
-    if (b <= a) return toast('終了は開始より後にしてください');
-    seat.start = a; seat.end = b; seat.side = side;
+    if (b <= a) { $('sWarn').innerHTML = '<span class="warn">終了は開始より後にしてください</span>'; return; }
+    seat.start = a; seat.end = b;
     changed();
+    openSeatPanel(i);
   };
+  $('sStart').onchange = apply;
+  $('sEnd').onchange = apply;
+  document.querySelectorAll('[data-sside]').forEach(b => b.onclick = () => {
+    if (seat.side === b.dataset.sside) return;
+    seat.side = b.dataset.sside;
+    changed();
+    openSeatPanel(i);
+  });
   $('sDel').onclick = () => { shifts.splice(i, 1); changed(); toast('枠を消しました'); };
 }
 
@@ -721,17 +725,26 @@ function openAddPanel(date, min) {
 
   openPanel(`${day.label}（${day.wd}）${hm(min)} に入れる`, `
     <p class="lead">押すと ${hm(min)} から、その人の1日の勤務時間（短いほう）で入ります。時間はあとで直せます。</p>
-    <div class="acts seat-put"><span class="lead">人を決めずに枠だけ置く：</span>
-      <button class="btn sm ghost" data-put="hall">ホールの空き枠</button>
-      <button class="btn sm ghost" data-put="kitchen">キッチンの空き枠</button></div>
+    <div class="box seat-put">
+      <p class="eyebrow">人を決めずに枠だけ置く</p>
+      <div class="frow">
+        <label>開始<b class="tfix">${hm(min)}</b></label>
+        <label>終了<select id="putEnd">${timeOptions(min + D.settings.grid, D.settings.closeMin,
+          Math.min(min + D.settings.minLen, D.settings.closeMin))}</select></label>
+      </div>
+      <div class="acts">
+        <button class="btn sm ghost" data-put="hall">ホールの空き枠を置く</button>
+        <button class="btn sm ghost" data-put="kitchen">キッチンの空き枠を置く</button>
+      </div>
+    </div>
     <label class="switch"><input type="checkbox" id="pAll" ${showAll ? 'checked' : ''}>
       希望を出していない人も出す</label>
     <div class="cands">${rows || '<p class="state">この時間に出られる人がいません。上のチェックを入れると全員から選べます。</p>'}</div>`);
 
   $('pAll').onchange = e => { showAll = e.target.checked; openAddPanel(date, min); };
   document.querySelectorAll('[data-put]').forEach(b => b.onclick = () => {
-    // 空き枠を置く（はじめは1回の勤務の最短の長さ。あとで押して直せる）
-    const end = Math.min(min + D.settings.minLen, D.settings.closeMin);
+    // 空き枠を置く（終了は選んだ時刻。あとで枠を押して直せる）
+    const end = Number($('putEnd').value);
     shifts.push({ date, staffId: '', side: b.dataset.put, start: min, end, frame: '', source: 'seat' });
     changed();
     toast(`${SIDE[b.dataset.put]}の空き枠を ${hm(min)}〜${hm(end)} に置きました`);

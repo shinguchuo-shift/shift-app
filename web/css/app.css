@@ -320,3 +320,9 @@ table.wk td.nm.seat small { margin-left: 3px; font-weight: 400; opacity: .8; }
 .fr-sl { display: inline-block; margin: 2px 0 4px; padding: 1px 8px; border-radius: 6px; font-size: 12px; }
 .fr-sl.hall { background: #eaf1fd; color: #2753c9; }
 .fr-sl.kitchen { background: #fdf1ea; color: #9a4f1f; }
+
+/* 空き枠の時間（パネルの一番上） */
+.seat-time, .seat-put { margin: 0 0 10px; }
+.seat-time .frow, .seat-put .frow { align-items: flex-end; }
+.sidepick { display: inline-flex; gap: 6px; }
+.tfix { display: block; padding: 6px 2px; font-size: 15px; }
