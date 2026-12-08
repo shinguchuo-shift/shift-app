@@ -160,7 +160,8 @@ function meLoad(req, p) {
   return {
     me: {
       id: me.staff_id, name: me.name, type: me.type,
-      capMin: Number(me.weekly_cap_min) || 0
+      capMin: Number(me.weekly_cap_min) || 0,
+      daysMax: Number(me.week_days) || 0
     },
     settings: {
       storeName: st.store_name || '',

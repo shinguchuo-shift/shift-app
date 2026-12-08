@@ -57,7 +57,8 @@ var COLUMNS = {
     ['line_user_id',      'LINEユーザーID'],
     ['invite_code',       '招待コード'],
     ['invite_expires_at', '招待コードの期限'],
-    ['weekly_cap_min',    '週の上限（時間）'],
+    ['weekly_cap_min',    '週の上限（時間・使っていません）'],   // 2026-12-09 から使わない（週に入れる日数に変えた）
+    ['week_days',         '週に入れる日数'],
     ['leader',            '責任者'],
     ['closer',            '締め作業'],
     ['opener',            'オープン作業'],
@@ -323,7 +324,7 @@ var VALUE_MAPS_BY_SHEET = {
  * 前の見出しの名前（移行する前のシートも読めるように）。
  * 「1日の最長（時間）」は、平日・土日・祝日に分けたときに「1日の最長（平日）」へ名前を変えた（2026-12-04）
  */
-var HEADER_ALIASES = { Staff: { '1日の最長（時間）': 'day_max_h' } };
+var HEADER_ALIASES = { Staff: { '1日の最長（時間）': 'day_max_h', '週の上限（時間）': 'weekly_cap_min' } };
 
 /** 数の単位を変える列。分で持っているものを、シートでは時間で見せる。 */
 var UNIT_COLUMNS = {

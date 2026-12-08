@@ -61,7 +61,7 @@ function setupSampleData() {
       i === 0 ? 'manager' : 'staff',       // 1人目を店長役にしておく
       true, '',                             // active / line_user_id
       newInviteCode(), '',               // invite_code / invite_expires_at
-      s.capMin, s.leader, s.closer, !!s.opener, s.duty, s.level,
+      '', s.daysMax || '', s.leader, s.closer, !!s.opener, s.duty, s.level,   // 週の上限（時間）は使わない
       '', '', '', '',                       // 1日の最短・最長（平日・土日・祝日）。空＝レベルの既定
       (s.ng || []).join(','), s.colorHue, ''
     ];

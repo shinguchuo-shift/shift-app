@@ -127,7 +127,7 @@ function meFor(sid, { monthOpen, monthSubmitted, weekSubmitted }) {
   wDays.forEach(d => { if (mReq[d.date]) fromMonth[d.date] = { ...mReq[d.date] }; });
 
   return {
-    me: { id: sid, name: s.name, type: s.type, capMin: s.capMin },
+    me: { id: sid, name: s.name, type: s.type, capMin: s.capMin, daysMax: s.daysMax },
     settings: {
       storeName: STORE, openMin: 480, closeMin: 1440, grid: 30, minLen: 180,
       endLimit: F.TYPE_END_LIMIT[s.type] || 1440

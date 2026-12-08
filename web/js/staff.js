@@ -247,7 +247,7 @@ function renderHome(el) {
 
   let html = `<div class="head-row">
       <div><p class="hi">${esc(D.me.name)}さん</p>
-        <p class="sub">${esc(D.me.type)}・週の上限 ${D.me.capMin / 60}時間${
+        <p class="sub">${esc(D.me.type)}${Number(D.me.daysMax) > 0 ? `・週${D.me.daysMax}日まで` : ''}${
           D.settings.endLimit < D.settings.closeMin
             ? `・${hm(D.settings.endLimit)}まで` : ''}</p></div>
       ${target && target.kind === 'week' && target.status === 'published'

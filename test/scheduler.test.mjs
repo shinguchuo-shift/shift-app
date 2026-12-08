@@ -24,15 +24,17 @@ test('同じ入力なら毎回同じ結果になる', () => {
   assert.deepEqual(a, b);
 });
 
-test('誰も週の上限を超えない', () => {
+/** 人ごとの、週に入った日数。 */
+const workDays = shifts => {
+  const d = {};
+  for (const x of shifts) if (x.staffId) (d[x.staffId] = d[x.staffId] || new Set()).add(x.date);
+  return Object.fromEntries(Object.entries(d).map(([k, v]) => [k, v.size]));
+};
+
+test('誰も週に入れる日数を超えない（週の時間の上限はない）', () => {
   const input = buildInput();
-  const used = {};
-  for (const s of generate(input)) {
-    used[s.staffId] = (used[s.staffId] || 0) + (s.end - s.start);
-  }
-  for (const [id, min] of Object.entries(used)) {
-    assert.ok(min <= byId(input, id).capMin,
-      `${id} が上限超過: ${min}分 > ${byId(input, id).capMin}分`);
+  for (const [id, n] of Object.entries(workDays(generate(input)))) {
+    assert.ok(n <= byId(input, id).daysMax, `${id} が ${n}日（上限 ${byId(input, id).daysMax}日）`);
   }
 });
 
@@ -340,7 +342,7 @@ test('30分刻み：配置され、すべて30分の境界・希望の中・上�
     const d = dayLenOf(byId(input, x.staffId), input);
     assert.ok(x.end - x.start >= d.min && x.end - x.start <= d.max);
   }
-  for (const [id, min] of Object.entries(used)) assert.ok(min <= byId(input, id).capMin);
+  for (const [id, n] of Object.entries(workDays(shifts))) assert.ok(n <= byId(input, id).daysMax);
 });
 
 test('30分刻み：30分始まりの希望の人を、30分始まりで入れられる', () => {
@@ -388,7 +390,7 @@ test('シフト枠：配置され、どれも1つの枠の中・希望の中・�
     assert.ok(r && x.start >= r.start && x.end <= r.end, `${x.staffId} ${x.date} が希望の外`);
     used[x.staffId] = (used[x.staffId] || 0) + (x.end - x.start);
   }
-  for (const [id, min] of Object.entries(used)) assert.ok(min <= byId(input, id).capMin, `${id} が上限超過`);
+  for (const [id, n] of Object.entries(workDays(out))) assert.ok(n <= byId(input, id).daysMax, `${id} が日数超過`);
 });
 
 test('シフト枠：1日1枠まで・高校生は22時まで・ラストは締めができる人だけ', () => {
@@ -604,4 +606,55 @@ test('1日の最長：土日の上限が最短より短ければ、最短を上�
   const s = { ...input.staff[0], dayMin: 300, dayMax: 480, dayMaxBy: { weekday: 480, weekend: 240, holiday: 480 } };
   assert.deepEqual(dayLenOf(s, input, DAYS[5]), { min: 240, max: 240 });
   assert.deepEqual(dayLenOf(s, input, DAYS[0]), { min: 300, max: 480 });
+});
+
+/* ---------- 2026-12-09 オーナー要望：ラスト・ホール/キッチンの偏り・週の日数・入れ替え ---------- */
+
+test('ラスト：閉店までの長い枠でも、締めの人は閉店まで入る（1日の最長が短くても後ろから取る）', () => {
+  const input = buildInput();
+  const sat = DAYS[5];
+  input.staff = input.staff.map(s => ({ ...s, dayMin: 180, dayMax: 480, dayMaxBy: { weekday: 480, weekend: 300, holiday: 300 } }));
+  for (const s of input.staff) input.requests[s.id][sat.date] = { start: 900, end: 1440 };
+  const seats = [seat(sat.date, 'hall', 1020, 1440, '夜'), seat(sat.date, 'kitchen', 1020, 1440, '夜')];
+  const out = fillSeats(input, seats).filter(x => x.date === sat.date);
+  for (const side of ['hall', 'kitchen']) {
+    const last = out.find(x => x.side === side && x.end === CLOSE_MIN && x.staffId);
+    assert.ok(last, `${side} のラストが空いている`);
+    assert.ok(byId(input, last.staffId).closer, `${side} のラストが締めの人ではない`);
+  }
+});
+
+test('ホール・キッチン：両方できる人を、片方しかできない人で埋まる側に取られないようにする', () => {
+  const input = buildInput();
+  const d = DAYS[0].date;
+  const both = input.staff.find(s => s.duty === 'both' && levelOf(s) === 3 && s.type !== '高校生');
+  const kit = input.staff.find(s => s.duty === 'kitchen' && levelOf(s) === 2 && s.type !== '高校生');
+  for (const s of input.staff) input.requests[s.id] = {};
+  input.requests[both.id][d] = { start: 600, end: 960 };
+  input.requests[kit.id][d] = { start: 600, end: 960 };
+  const out = fillSeats(input, [seat(d, 'kitchen', 600, 960), seat(d, 'hall', 600, 960)]);
+  assert.equal(out.find(x => x.side === 'hall').staffId, both.id, '両方できる人がホールに入っていない');
+  assert.equal(out.find(x => x.side === 'kitchen').staffId, kit.id, 'キッチンしかできない人がキッチンに入っていない');
+});
+
+test('週に入れる日数：日数を使い切った人は、ほかの日の枠に入らない', () => {
+  const input = buildInput();
+  const v = input.staff.find(s => s.duty === 'hall' && s.type === '社員');
+  for (const s of input.staff) input.requests[s.id] = {};
+  input.staff = input.staff.map(s => s.id === v.id ? { ...s, daysMax: 2 } : s);
+  const seats = DAYS.map(d => { input.requests[v.id][d.date] = { start: 600, end: 960 }; return seat(d.date, 'hall', 600, 960); });
+  const out = fillSeats(input, seats);
+  assert.equal(out.filter(x => x.staffId === v.id).length, 2);
+});
+
+test('同じ人が同じ日に2回入っていると、チェックに「重複」が出る', () => {
+  const input = buildInput();
+  const d = DAYS[0].date;
+  const shifts = [
+    { date: d, staffId: 's02', side: 'kitchen', start: 600, end: 900, frame: '昼' },
+    { date: d, staffId: 's02', side: 'kitchen', start: 900, end: 1200, frame: '夕方' }
+  ];
+  const c = checks(input, shifts, d).filter(x => x.kind === '重複');
+  assert.equal(c.length, 1);
+  assert.equal(c[0].level, 'error');
 });

@@ -65,7 +65,7 @@ function menuAddStaff() {
   appendRowsByHeader_('Staff', [{
     staff_id: id, name: name, type: '大学生', role: 'staff',
     active: true, line_user_id: '', invite_code: code, invite_expires_at: '',
-    weekly_cap_min: 20 * 60, leader: false, closer: false,
+    weekly_cap_min: '', week_days: '', leader: false, closer: false,
     duty: 'trainee', staff_level: 1, day_min_h: '', day_max_h: '',   // 入ったばかりは「研修中」「1 半人前」
     ng_staff_ids: '', color_hue: hue, memo: ''
   }]);

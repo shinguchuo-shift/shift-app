@@ -145,6 +145,8 @@ export function buildStaff() {
     name: s[0],
     type: s[2],
     capMin: sk[i].capMin,
+    // 週に入れる日数（2026-12-09 から週の時間の上限の代わり）。社員5・主婦4・大学生4・高校生3
+    daysMax: { 社員: 5, 主婦: 4, 大学生: 4, 高校生: 3 }[s[2]],
     leader: sk[i].leader,
     closer: sk[i].closer,
     duty: sk[i].duty,

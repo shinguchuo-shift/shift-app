@@ -329,6 +329,19 @@ function migrateStaffColumns_(sh) {
     h = head();
   }
 
+  // H. 週の上限（時間）→ 使わない。右に「週に入れる日数」を差し込む（2026-12-09 オーナー要望）。
+  //    前の列は消さず、見出しを「週の上限（時間・使っていません）」に変える（中身を見比べられるように）
+  var cCap = h.indexOf('週の上限（時間）') + 1;
+  if (cCap && h.indexOf('週に入れる日数') < 0) {
+    sh.insertColumnAfter(cCap);
+    var dcol = sh.getRange(1, cCap + 1, sh.getMaxRows(), 1);
+    dcol.clearDataValidations();
+    sh.getRange(1, cCap).setValue('週の上限（時間・使っていません）');
+    sh.getRange(1, cCap + 1).setValue('週に入れる日数');
+    done.push('スタッフ：週の上限（時間）をやめて「週に入れる日数」の列を足しました（空なら日数の上限なし。前の列は「使っていません」として残しています）');
+    h = head();
+  }
+
   // プルダウンと色の背景は毎回かけ直す（何回やっても同じ）
   invalidateTable('Staff');
   applyDropdowns('Staff');

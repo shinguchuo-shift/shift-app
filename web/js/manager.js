@@ -198,6 +198,13 @@ const auth = () => ({ idToken: liffAuth.getIdToken() });
 /** その人が、その日に出られると言っている時間。無ければ null。 */
 const requestOf = (staffId, date) => (D.requests[staffId] || {})[date] || null;
 
+/** その人が今週入っている日数（同じ日に2つでも1日）。exceptDate の日は数えない。 */
+const workDaysOf = (staffId, exceptDate) =>
+  new Set(shifts.filter(x => x.staffId === staffId && x.date !== exceptDate).map(x => x.date)).size;
+
+/** 週に入れる日数（空・0なら上限なし）。 */
+const daysMaxText = s => Number(s.daysMax) > 0 ? `週${s.daysMax}日まで` : '';
+
 /** 人が入っているシフトだけ（空き枠を除く）。 */
 const filled = () => shifts.filter(x => x.staffId);
 
@@ -328,19 +335,21 @@ function requestTable() {
         + `<td colspan="${D.days.length}">未提出</td><td class="tot">−</td></tr>`;
     }
 
-    let totalMin = 0;
+    let totalMin = 0, wishDays = 0;
     const cells = D.days.map(d => {
       const r = req[d.date];
       if (!r) return '<td class="off">休み</td>';
       totalMin += r.end - r.start;
+      wishDays++;
       const cls = d.dow >= 5 ? 'we' : '';
       return `<td class="on ${cls}">${hm(r.start)}<br>${hm(r.end)}</td>`;
     }).join('');
 
-    const over = totalMin > s.capMin;
+    // 合計は「出られる日数（週に入れる日数）」。時間は参考
     return `<tr><td class="who">${esc(s.name)}`
       + `<small>${esc(s.type)}${sub.source === 'month' ? '・月' : ''}</small></td>${cells}`
-      + `<td class="tot${over ? ' over' : ''}">${totalMin / 60}h<small>/${s.capMin / 60}h</small></td></tr>`;
+      + `<td class="tot">${wishDays}日${Number(s.daysMax) > 0 ? `<small>/週${s.daysMax}日</small>` : ''}`
+      + `<br><small>${totalMin / 60}h</small></td></tr>`;
   }).join('');
 
   // 日ごとに何人出られるか
@@ -560,6 +569,7 @@ function openBarPanel(i) {
     <p class="lead" id="pWarn"></p>
     <div class="acts">
       <button class="btn" id="pOk">この内容にする</button>
+      <button class="btn ghost" id="pSwap">人を入れ替える</button>
       ${s.frame ? '<button class="btn ghost" id="pVacate">空き枠に戻す</button>' : ''}
       <button class="btn ghost danger" id="pDel">${s.frame ? '枠ごと外す' : '外す'}</button>
     </div>`);
@@ -603,6 +613,7 @@ function openBarPanel(i) {
     changed();
     toast(`${who.name}さんを外しました`);
   };
+  $('pSwap').onclick = () => openSeatPanel(i);   // 枠（時間・側）はそのまま、人だけ選び直す
   if ($('pVacate')) $('pVacate').onclick = () => {
     s.staffId = '';                                // 枠は残して、人だけ外す
     changed();
@@ -614,6 +625,8 @@ function openBarPanel(i) {
 function openSeatPanel(i) {
   const seat = shifts[i];
   if (!seat) return;
+  const swap = !!seat.staffId;               // 人が入っている枠：人だけ入れ替える（枠の時間・側はそのまま）
+  const current = swap ? staffById(seat.staffId) : null;
   const day = D.days.find(d => d.date === seat.date);
   const { openMin, closeMin, grid } = D.settings;
   const input = schedulerInput();
@@ -627,29 +640,31 @@ function openSeatPanel(i) {
     if (!r) return 2;
     return r.start <= seat.start && seat.end <= r.end ? 0 : (r.start < seat.end && seat.start < r.end ? 1 : 2);
   };
-  const ok = s => sidesOf(s).includes(seat.side) && !already.has(s.id)
+  // 同じ日にもう入っている人も選べる（入れ替えの途中で重なってもよい。あとでどちらかを外す。2026-12-09）
+  const ok = s => sidesOf(s).includes(seat.side) && (!current || s.id !== current.id)
     && (seat.end < closeMin || s.closer) && (seat.start > openMin || canOpen(s, input));
   const rankOf = s => (isTrainee(s) ? 0 : levelOf(s));
-  const list = D.staff.filter(ok).map(s => ({ s, fit: fit(s) }))
+  const list = D.staff.filter(ok).map(s => ({ s, fit: fit(s), dup: already.has(s.id) }))
     .filter(x => showAll || x.fit < 2)
-    .sort((a, b) => a.fit - b.fit || rankOf(b.s) - rankOf(a.s) || (used[a.s.id] || 0) - (used[b.s.id] || 0));
+    .sort((a, b) => a.dup - b.dup || a.fit - b.fit || rankOf(b.s) - rankOf(a.s) || (used[a.s.id] || 0) - (used[b.s.id] || 0));
 
-  const rows = list.map(({ s, fit }) => {
+  const rows = list.map(({ s, fit, dup }) => {
     const r = requestOf(s.id, seat.date);
-    const over = (used[s.id] || 0) + (seat.end - seat.start) > s.capMin;
+    // 週に入れる日数を超えるか（その日にもう入っていれば日数は増えない）
+    const over = Number(s.daysMax) > 0 && !dup && workDaysOf(s.id, seat.date) + 1 > Number(s.daysMax);
     const d = dayLenOf(s, input, day);
     const long = seat.end - seat.start > d.max;
-    return `<button class="cand${fit ? ' off' : ''}" data-id="${s.id}">
+    return `<button class="cand${fit || dup ? ' off' : ''}" data-id="${s.id}">
       <span class="c1">${s.leader ? '★' : ''}${esc(s.name)}<small>${esc(s.type)}</small></span>
       <span class="c2">${r ? `希望 ${hm(r.start)}〜${hm(r.end)}` : '<b class="warn">希望なし</b>'}
-        ${fit === 1 ? '<b class="warn">枠の一部だけ</b>' : ''}${over ? '<b class="warn">上限を超える</b>' : ''}${long ? '<b class="warn">この日の最長を超える</b>' : ''}</span>
+        ${dup ? '<b class="warn">この日もう入っている</b>' : ''}${fit === 1 ? '<b class="warn">枠の一部だけ</b>' : ''}${over ? '<b class="warn">週の日数を超える</b>' : ''}${long ? '<b class="warn">この日の最長を超える</b>' : ''}</span>
       <span class="c3">${skillTags(s)}</span>
     </button>`;
   }).join('');
 
   const sideBtns = ['hall', 'kitchen'].map(x =>
     `<button class="btn sm ${seat.side === x ? '' : 'ghost'}" data-sside="${x}">${SIDE[x]}</button>`).join('');
-  openPanel(`空き枠　${day.label}（${day.wd}）${seat.frame ? `（${seat.frame}）` : ''}`, `
+  openPanel(`${swap ? `入れ替え（いまは${current ? current.name : ''}さん）` : '空き枠'}　${day.label}（${day.wd}）${seat.frame ? `（${seat.frame}）` : ''}`, `
     <div class="box seat-time">
       <p class="eyebrow">枠の時間（変えるとすぐ表に入ります）</p>
       <div class="frow">
@@ -658,9 +673,10 @@ function openSeatPanel(i) {
         <span class="sidepick">${sideBtns}</span>
       </div>
       <p class="lead" id="sWarn"></p>
-      <button class="btn sm ghost danger" id="sDel">枠を消す</button>
+      <button class="btn sm ghost danger" id="sDel">${swap ? '枠ごと消す' : '枠を消す'}</button>
     </div>
-    <p class="lead">枠に入れる人を選んでください。希望が枠をまるごと含む人を、ベテランから順に出しています。</p>
+    <p class="lead">${swap ? '代わりに入れる人を選んでください（枠の時間・ホール/キッチンはそのまま）。' : '枠に入れる人を選んでください。'}
+      希望が枠をまるごと含む人を、ベテランから順に出しています。この日もう入っている人も選べます（あとでどちらかを外してください）。</p>
     <label class="switch"><input type="checkbox" id="pAll" ${showAll ? 'checked' : ''}>
       希望が合わない人・出していない人も出す</label>
     <div class="cands">${rows || '<p class="state">この枠に入れる人がいません。上のチェックを入れると全員から選べます。</p>'}</div>`);
@@ -668,10 +684,13 @@ function openSeatPanel(i) {
   $('pAll').onchange = e => { showAll = e.target.checked; openSeatPanel(i); };
   document.querySelectorAll('.cand').forEach(b => b.onclick = () => {
     const s = staffById(b.dataset.id);
+    const dupNow = shifts.some(x => x !== seat && x.date === seat.date && x.staffId === s.id);
     seat.staffId = s.id;
     if (seat.source !== 'seat') seat.source = 'manual';
     changed();
-    toast(`${s.name}さんを ${hm(seat.start)}〜${hm(seat.end)} の枠に入れました`);
+    toast(dupNow
+      ? `${s.name}さんを入れました。この日に2回入っているので、どちらかを外してください`
+      : `${s.name}さんを ${hm(seat.start)}〜${hm(seat.end)} の枠に入れました`);
   });
   // 時間・ホール/キッチンを変えたら、すぐ枠に入れて、表と入れる人の候補を描き直す
   const apply = () => {
@@ -720,12 +739,12 @@ function openAddPanel(date, min) {
 
   const rows = list.map(({ s, rank }) => {
     const r = requestOf(s.id, date);
-    const over = (used[s.id] || 0) >= s.capMin;
+    const over = Number(s.daysMax) > 0 && workDaysOf(s.id, date) + 1 > Number(s.daysMax);
     const lv = skillTags(s) + `<span class="lv zero">${dayLenText(s, day)}</span>`;
     return `<button class="cand${rank ? ' off' : ''}" data-id="${s.id}">
       <span class="c1">${s.leader ? '★' : ''}${esc(s.name)}<small>${esc(s.type)}</small></span>
       <span class="c2">${r ? `希望 ${hm(r.start)}〜${hm(r.end)}` : '<b class="warn">希望なし</b>'}
-        ${over ? '<b class="warn">上限いっぱい</b>' : ''}</span>
+        ${over ? '<b class="warn">週の日数いっぱい</b>' : ''}</span>
       <span class="c3">${lv}</span>
     </button>`;
   }).join('');
@@ -1208,7 +1227,7 @@ function renderResult(ms) {
 
   const used = {};
   shifts.forEach(s => { if (s.staffId) used[s.staffId] = (used[s.staffId] || 0) + (s.end - s.start); });
-  const over = D.staff.filter(s => (used[s.id] || 0) > s.capMin);
+  const over = D.staff.filter(s => Number(s.daysMax) > 0 && workDaysOf(s.id) > Number(s.daysMax));
   const empties = shifts.filter(s => !s.staffId).length;
 
   $('result').innerHTML = `
@@ -1221,7 +1240,7 @@ function renderResult(ms) {
       ${empties ? `<div class="kpi warnbox"><span>空き枠</span><b>${empties}</b></div>` : ''}
     </div>
     <p class="lead">${ms}ミリ秒で作成しました。${
-      over.length ? `<b style="color:var(--err)">上限超過 ${over.length}名</b>` : '週の上限を超えた人はいません。'}</p>
+      over.length ? `<b style="color:var(--err)">週の日数を超えた人 ${over.length}名</b>` : '週に入れる日数を超えた人はいません。'}</p>
     <div class="acts">
       <button class="btn" id="toSheet">シフト表で見る</button>
       <button class="btn ghost" id="saveHere">保存する</button>
@@ -1242,7 +1261,7 @@ function renderSkill() {
     const ngNames = (s.ng || []).map(id => staffById(id)?.name).filter(Boolean);
     return `<details class="sk">
       <summary><span class="nm">${esc(s.name)}
-        <small>${skillText(s)}・${esc(s.type)}・週${s.capMin / 60}h${
+        <small>${skillText(s)}・${esc(s.type)}${daysMaxText(s) ? '・' + daysMaxText(s) : ''}${
           s.leader ? '・責任者' : ''}${s.opener ? '・オープン可' : ''}${s.closer ? '・締め可' : ''}</small>
       </span></summary>
       <div class="ed">

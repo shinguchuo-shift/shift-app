@@ -57,6 +57,12 @@ export const isCapable = staff => !isTrainee(staff) && levelOf(staff) >= 2;
 /** ベテランか（研修中・半人前と同じ時間に入るよう優先する）。 */
 const isVeteran = staff => !isTrainee(staff) && levelOf(staff) === 3;
 
+/**
+ * 週に入れる日数の上限（2026-12-09 オーナー要望：週の時間の上限をやめて日数にした）。
+ * staff.daysMax が空・0なら上限なし。
+ */
+export const daysMaxOf = staff => { const n = Number(staff.daysMax); return n > 0 ? n : 7; };
+
 /** 1日の上限を決めるときの曜日区分（平日／土日／祝日）。 */
 export const dayKind = day => !day ? 'weekday' : day.dayType === 'holiday' ? 'holiday' : day.dayType === 'weekend' ? 'weekend' : 'weekday';
 
@@ -259,8 +265,9 @@ export function generate(input) {
     return { minLen: mn, maxLen: Math.max(mn, Math.round(d.max / grid)) };
   };
 
-  const used = {};            // 週の使用スロット数
+  const used = {};            // 週の使用スロット数（偏りを避けるのに使う）
   staff.forEach(s => { used[s.id] = 0; });
+  const workDays = {};        // 週に入った日数
   const out = [];
 
   // 忙しい日から埋める（土→日→金→月→火→水→木）。上限時間を先に使い切らせる
@@ -287,8 +294,9 @@ export function generate(input) {
         if (!req) continue;
 
         // 週の上限の残り（スロット数）
-        const capSlots = Math.floor(s.capMin / grid);
-        const rem = capSlots - used[s.id];
+        // 週に入れる日数を使い切った人は入れない（週の時間の上限はやめた）
+        if ((workDays[s.id] || 0) >= daysMaxOf(s)) continue;
+        const rem = Infinity;
         const { minLen, maxLen } = lenOf(s, day);
         if (rem < minLen) continue;
 
@@ -378,6 +386,7 @@ export function generate(input) {
       placed.push(best);
       done.add(best.staff.id);
       used[best.staff.id] += best.e - best.a;
+      workDays[best.staff.id] = (workDays[best.staff.id] || 0) + 1;
       for (let i = best.a; i < best.e; i++) {
         cover[best.side][i]++;
         if (best.staff.leader) lead[i]++;
@@ -437,9 +446,11 @@ export function fillSeats(input, seats) {
   const closeMin = input.closeMin, openMin = openOf(input);
   const byId = Object.fromEntries(staff.map(x => [x.id, x]));
   const result = seats.map(x => ({ ...x }));
-  const used = {};                                   // 週の勤務（分）
+  const used = {};                                   // 週の勤務（分）。偏りを避けるのに使う
   staff.forEach(x => { used[x.id] = 0; });
   result.forEach(x => { if (x.staffId && used[x.staffId] !== undefined) used[x.staffId] += x.end - x.start; });
+  // 週に入った日（同じ日に2つ入っていても1日）
+  const daysOf = id => new Set(result.filter(x => x.staffId === id).map(x => x.date)).size;
   const rankOf = x => (isTrainee(x) ? 0 : levelOf(x));
 
   for (const di of [5, 6, 4, 0, 1, 2, 3]) {          // 忙しい日から
@@ -460,11 +471,11 @@ export function fillSeats(input, seats) {
       return true;
     };
 
-    const candidate = (seat, phase) => {
+    const candidate = (seat, phase, only) => {
       const placed = filledToday();
       const side = seat.side;
       let best = null;
-      for (const x of staff) {
+      for (const x of (only ? [only] : staff)) {
         if (done.has(x.id) || !sidesOf(x).includes(side)) continue;
         const req = input.requests[x.id] && input.requests[x.id][day.date];
         if (!req) continue;
@@ -481,10 +492,14 @@ export function fillSeats(input, seats) {
         } else {
           a = Math.max(seat.start, req.start, first);
           b = Math.min(seat.end, req.end, limit, lastOk);
-          if (b - a > d.max) b = a + d.max;
+          // 1日の最長より長いときは、閉店までの枠なら後ろ（ラスト）を、それ以外は前を取る。
+          // 前から取ると、締めの人が「17〜22時」に入ってラストの22〜24時が空いたままになる（2026-12-09）
+          if (b - a > d.max) {
+            if (seat.end === closeMin && b === closeMin) a = b - d.max; else b = a + d.max;
+          }
           if (b <= a || b - a < Math.min(d.min, seat.end - seat.start)) continue;
         }
-        if (used[x.id] + (b - a) > x.capMin) continue;
+        if (daysOf(x.id) >= daysMaxOf(x)) continue;          // 週に入れる日数を使い切った
         if (rules.ng && placed.some(p => isNG(p.staff, x) && p.start < b && a < p.end)) continue;
         if (rules.rookie && needsHelp(x) && !capableAll(placed, side, a, b)) continue;
 
@@ -495,6 +510,7 @@ export function fillSeats(input, seats) {
         const needOpener = rules.open && x.opener && a === openMin
           && !placed.some(p => p.start === openMin && p.staff.opener) ? 1 : 0;
         const key = [
+          seat.end === closeMin && b === closeMin ? 1 : 0,   // 閉店までの枠は、閉店まで入れる人（締めの人）を先に
           needCloser + needLeader + needOpener,
           rankOf(x),                                  // ベテランから
           phase === 'part' ? b - a : 0,               // 一部のときは長く入れる人から
@@ -507,12 +523,25 @@ export function fillSeats(input, seats) {
       return best;
     };
 
+    // 入れられる人が少ない枠から埋める（2026-12-09）。
+    // 順番が決め打ちだと、ホールもキッチンもできる人が先に埋めた側（キッチンなど）に取られ、もう片方が空く
+    const countFor = (seat, phase) => staff.filter(x => !done.has(x.id) && candidate(seat, phase, x)).length;
     for (const phase of ['full', 'part']) {
-      const empties = () => result.filter(x => x.date === day.date && !x.staffId)
-        .sort((p, q) => (q.end === closeMin) - (p.end === closeMin) || (q.start === openMin) - (p.start === openMin)
-          || p.start - q.start || p.end - q.end);
-      for (const seat of empties()) {
-        if (seat.staffId) continue;
+      const tried = new Set();
+      for (;;) {
+        const empties = result.filter(x => x.date === day.date && !x.staffId && !tried.has(x));
+        if (!empties.length) break;
+        let seat = null, fewest = Infinity;
+        for (const e of empties) {
+          const n = countFor(e, phase);
+          if (!n) continue;
+          // 同じ人数なら、閉店までの枠 → 開店からの枠 → 早い枠
+          const tie = seat && ((e.end === closeMin) - (seat.end === closeMin)
+            || (e.start === openMin) - (seat.start === openMin) || seat.start - e.start || seat.end - e.end) > 0;
+          if (n < fewest || (n === fewest && tie)) { seat = e; fewest = n; }
+        }
+        if (!seat) break;                                  // どの空き枠にも入れる人がいない
+        tried.add(seat);
         const pick = candidate(seat, phase);
         if (!pick) continue;
         // 一部だけ入るときは、残りの時間を空き枠として残す
@@ -599,6 +628,15 @@ export function checks(input, shifts, date) {
     out.push({ kind: '締め', level: lv('締め'), message: '閉店時に締め作業ができる人がいない' });
   }
 
+  // 同じ人が同じ日に2回入っている（手直しで枠の人を入れ替えている途中など）。どちらかを外してもらう
+  const seen = {};
+  list.forEach(x => {
+    if (seen[x.staffId]) {
+      if (seen[x.staffId] === 1) out.push({ kind: '重複', level: 'error', message: `${x.staff.name}さんがこの日に2回入っています。どちらかを外してください` });
+      seen[x.staffId]++;
+    } else seen[x.staffId] = 1;
+  });
+
   // オープン（開店時）にオープン作業ができる人がいない
   const openMin = openOf(input);
   if (rules.open && list.length && (input.staff || []).some(x => x.opener)
@@ -682,7 +720,7 @@ export function checks(input, shifts, date) {
   // level は Rules シートの level 列から読む。無ければ既定値
   function lv(kind) {
     const key = { '不足': null, '責任者': 'leader', 'ピーク': 'peak3', '締め': 'close', 'NG': 'ng', '研修中': 'rookie', '時間外': null, '担当外': null, '勤務時間': null, 'ラスト': null,
-      'オープン': 'open', 'ファースト': null, '前日ラスト': null }[kind];
+      'オープン': 'open', 'ファースト': null, '前日ラスト': null, '重複': null }[kind];
     if (!key) return 'error';
     return (input.ruleLevels && input.ruleLevels[key]) || (key === 'rookie' ? 'warn' : 'error');
   }

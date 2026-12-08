@@ -42,6 +42,8 @@ function mgrLoad(req, p) {
     return {
       id: s.staff_id, name: s.name, type: s.type, role: s.role,
       capMin: Number(s.weekly_cap_min) || 0,
+      // 週に入れる日数（空なら上限なし）。2026-12-09 から週の時間の上限の代わり
+      daysMax: Number(s.week_days) || 0,
       leader: s.leader === true, closer: s.closer === true,
       opener: s.opener === true,                  // オープン作業（2026-12-04）
       duty: s.duty || 'both',
