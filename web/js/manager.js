@@ -287,24 +287,92 @@ function renderSub() {
       <p class="lead">「月」の印は、週の確認は出していないが月の希望を出している人です（月の希望がそのまま使われます）。</p>
       <div class="people">${
         submitted.length
-          ? byWeek.map(s => chip(s, 'ok', '')).join('') + byMonth.map(s => chip(s, 'ok', '月')).join('')
+          ? byWeek.map(s => chip(s, 'ok', D.submissions[s.id].method === 'proxy' ? '店長' : '')).join('')
+            + byMonth.map(s => chip(s, 'ok', '月')).join('')
           : '<p class="lead">まだ誰も出していません。</p>'}</div>
     </div>
 
     <div class="card">
       <h2>未提出の人（${missing.length}人）</h2>
-      <p class="lead">${missing.length ? '声をかける、またはリマインドを送ってください。' : '全員から届いています。'}</p>
+      <p class="lead">${missing.length ? '声をかける、またはリマインドを送ってください。電話などで聞いた人は、名前を押すと代わりに入力できます。' : '全員から届いています。'}</p>
       <div class="people">${
         missing.length
-          ? missing.map(s => `<span class="chip no">${esc(s.name)}</span>`).join('')
+          ? missing.map(s => `<span class="chip no tap" data-wish="${esc(s.id)}" role="button">${esc(s.name)}</span>`).join('')
           : '<p class="okline">全員提出済みです。</p>'}</div>
     </div>
 
     <div class="card">
       <h2>出された希望</h2>
-      <p class="lead">誰が、どの日の何時から何時まで出られるか。名前の下の「月」は、月の希望をそのまま使っている人です。</p>
+      <p class="lead">誰が、どの日の何時から何時まで出られるか。名前の下の「月」は、月の希望をそのまま使っている人、「店長入力」は店長が代わりに入れた人です。
+        <b>名前を押すと、その人の希望を代わりに入力・修正できます</b>（電話で聞いた人など）。</p>
       <div class="sheet">${requestTable()}</div>
     </div>`;
+
+  // 名前を押すと、その人の希望を店長が代わりに入れるパネル
+  document.querySelectorAll('[data-wish]').forEach(el => el.onclick = () => openWishPanel(el.dataset.wish));
+}
+
+/**
+ * 店長がスタッフの代わりに希望を入れる（電話などで聞いた人の分。2026-12-13 オーナー要望）。
+ * 今の希望（週・月）を初期値に出し、保存すると週の希望として「店長が入力」で記録する。
+ */
+function openWishPanel(staffId) {
+  const who = staffById(staffId);
+  if (!who) return;
+  const { openMin, grid } = D.settings;
+  const limit = endLimitOf(who, schedulerInput());       // 高校生は22時まで
+  const req = D.requests[staffId] || {};
+
+  const rows = D.days.map(d => {
+    const r = req[d.date];
+    const a = r ? r.start : openMin, b = r ? Math.min(r.end, limit) : limit;
+    return `<tr data-day="${d.date}">
+      <th class="${dayClass(d)}">${d.label}（${d.wd}）</th>
+      <td><label class="wchk"><input type="checkbox" data-on${r ? ' checked' : ''}>出られる</label></td>
+      <td><select data-s${r ? '' : ' disabled'}>${timeOptions(openMin, limit - grid, a)}</select>
+        〜 <select data-e${r ? '' : ' disabled'}>${timeOptions(openMin + grid, limit, b)}</select></td>
+    </tr>`;
+  }).join('');
+
+  openPanel(`${who.name}さんの希望を代わりに入力`, `
+    <p class="lead">電話などで聞いた希望を入れます。保存すると「提出済み（店長が入力）」になり、自動作成に使われます。</p>
+    <table class="wishtbl">${rows}</table>
+    <p class="lead" id="wWarn"></p>
+    <div class="acts"><button class="btn" id="wOk">この希望で保存</button></div>`);
+
+  const panel = $('panel');
+  panel.querySelectorAll('tr[data-day]').forEach(tr => {
+    tr.querySelector('[data-on]').onchange = e => {
+      tr.querySelectorAll('select').forEach(x => x.disabled = !e.target.checked);
+    };
+  });
+
+  $('wOk').onclick = async () => {
+    const days = [];
+    let bad = false;
+    panel.querySelectorAll('tr[data-day]').forEach(tr => {
+      if (!tr.querySelector('[data-on]').checked) return;
+      const start = Number(tr.querySelector('[data-s]').value), end = Number(tr.querySelector('[data-e]').value);
+      if (end <= start) bad = true;
+      days.push({ date: tr.dataset.day, start, end });
+    });
+    if (bad) { $('wWarn').innerHTML = '<span class="warn">終了は開始より後にしてください</span>'; return; }
+    $('wOk').disabled = true;
+    $('wOk').textContent = '保存しています…';
+    try {
+      await callRetry('mgr.submitFor', { periodId: D.period.id, staffId, days }, auth());
+      D.requests[staffId] = Object.fromEntries(days.map(x => [x.date, { start: x.start, end: x.end }]));
+      D.submissions[staffId] = { method: 'proxy', at: new Date().toISOString(), source: 'week' };
+      if (shifts.length) stale = true;                 // 希望が変わったので作り直しの案内を出す
+      closePanel();
+      renderSub();
+      toast(`${who.name}さんの希望を保存しました（${days.length}日）`);
+    } catch (err) {
+      $('wOk').disabled = false;
+      $('wOk').textContent = 'この希望で保存';
+      toast('保存できませんでした：' + err.message);
+    }
+  };
 }
 
 /**
@@ -330,8 +398,9 @@ function requestTable() {
     const sub = D.submissions[s.id];
     const req = D.requests[s.id] || {};
 
+    const nameCell = `<td class="who tap" data-wish="${esc(s.id)}" role="button">${esc(s.name)}`;
     if (!sub) {
-      return `<tr class="unsub"><td class="who">${esc(s.name)}</td>`
+      return `<tr class="unsub">${nameCell}</td>`
         + `<td colspan="${D.days.length}">未提出</td><td class="tot">−</td></tr>`;
     }
 
@@ -346,8 +415,8 @@ function requestTable() {
     }).join('');
 
     // 合計は「出られる日数（週に入れる日数）」。時間は参考
-    return `<tr><td class="who">${esc(s.name)}`
-      + `<small>${esc(s.type)}${sub.source === 'month' ? '・月' : ''}</small></td>${cells}`
+    return `<tr>${nameCell}`
+      + `<small>${esc(s.type)}${sub.source === 'month' ? '・月' : ''}${sub.method === 'proxy' ? '・店長入力' : ''}</small></td>${cells}`
       + `<td class="tot">${wishDays}日${Number(s.daysMax) > 0 ? `<small>/週${s.daysMax}日</small>` : ''}`
       + `<br><small>${totalMin / 60}h</small></td></tr>`;
   }).join('');
@@ -405,6 +474,11 @@ function renderSheet() {
       </div>`}
     </div>
     <div class="card">
+      <h2>個人別の勤務（この週）</h2>
+      <p class="lead">いまのシフト表で、一人ずつ何日・何時間入っているか。「週に入れる日数」を超えた人は赤で出します。</p>
+      <div class="sheet">${personTotals()}</div>
+    </div>
+    <div class="card">
       <h2>チェック</h2>
       <p class="lead">「スキル」タブのルールと、各人のスキルカードをもとに確認しています。</p>
       ${checkList(checks)}
@@ -457,6 +531,29 @@ function renderSheet() {
     renderSheet();
     window.scrollTo({ top: y });                   // 押した場所から動かさない
   });
+}
+
+/**
+ * 個人別の勤務日数と勤務時間の合計（2026-12-13 オーナー要望）。
+ * 同じ日に2回入っていても1日と数える。時間は両方足す。シフトの無い人は下にまとめる。
+ */
+function personTotals() {
+  const hours = m => `${Math.round(m / 60 * 10) / 10}時間`;
+  const tot = D.staff.map(s => {
+    const mine = filled().filter(x => x.staffId === s.id);
+    return { s, days: new Set(mine.map(x => x.date)).size, min: mine.reduce((a, x) => a + x.end - x.start, 0) };
+  }).sort((a, b) => (b.min > 0) - (a.min > 0));
+  const rows = tot.map(({ s, days, min }) => {
+    const over = Number(s.daysMax) > 0 && days > Number(s.daysMax);
+    return `<tr${min ? '' : ' class="none"'}><td class="who">${esc(s.name)}<small>${esc(s.type)}</small></td>`
+      + `<td${over ? ' class="over"' : ''}>${min ? days + '日' : '−'}</td>`
+      + `<td>${min ? hours(min) : '−'}</td>`
+      + `<td><small>${Number(s.daysMax) > 0 ? `週${s.daysMax}日まで` : '上限なし'}</small></td></tr>`;
+  }).join('');
+  const all = tot.reduce((a, x) => a + x.min, 0);
+  return `<table class="req ptot"><tr><th class="who">名前</th><th>勤務日数</th><th>勤務時間</th><th>週に入れる日数</th></tr>`
+    + rows
+    + `<tr class="sum"><td class="who">合計</td><td></td><td>${hours(all)}</td><td></td></tr></table>`;
 }
 
 /**
@@ -1275,6 +1372,9 @@ function renderSkill() {
         </div>
         ${ngNames.length ? `<p style="margin:8px 0 0">組ませない：${esc(ngNames.join('、'))}</p>` : ''}
         ${s.memo ? `<p style="margin:6px 0 0">メモ：${esc(s.memo)}</p>` : ''}
+        <div class="acts" style="margin-top:10px">
+          <button class="btn ghost sm danger" data-retire="${esc(s.id)}">辞めた（スタッフから外す）</button>
+        </div>
       </div>
     </details>`;
   }).join('');
@@ -1307,7 +1407,8 @@ function renderSkill() {
 
     <div class="card">
       <h2>スキルカード</h2>
-      <p class="lead">担当業務（ホール／キッチン／両方／研修中）とスタッフレベル（半人前／一人前／ベテラン）、1日の勤務時間。高校生は22時までしか入りません。直すときはスプレッドシートの「スタッフ」シートで。</p>
+      <p class="lead">担当業務（ホール／キッチン／両方／研修中）とスタッフレベル（半人前／一人前／ベテラン）、1日の勤務時間。高校生は22時までしか入りません。直すときはスプレッドシートの「スタッフ」シートで。
+        辞めた人は名前を開いて「辞めた（スタッフから外す）」を押すと、自動作成や希望の一覧に出なくなります（戻すときはスプレッドシートのメニュー「復帰させる」）。</p>
       ${people}
     </div>`;
 
@@ -1316,6 +1417,7 @@ function renderSkill() {
     if (shifts.length) stale = true;
   });
   $('openMonth').onclick = openMonth;
+  document.querySelectorAll('[data-retire]').forEach(b => b.onclick = () => retireStaff(b));
   document.querySelectorAll('[data-st]').forEach(b => b.onclick = () => setStatus(b.dataset.st));
   if ($('weekSel')) $('weekSel').onchange = e => switchWeek(e.target.value);
   $('saveRules').onclick = async () => {
@@ -1324,6 +1426,40 @@ function renderSkill() {
       toast('ルールを保存しました');
     } catch (err) { toast('保存できませんでした：' + err.message); }
   };
+}
+
+/**
+ * 辞めたスタッフを外す（2026-12-13 オーナー要望）。2回押しで確定。
+ * シートの行は消さず「在籍」を外す。確定していない週のシフトに入っていた分は、枠を残して空き枠に戻す。
+ */
+async function retireStaff(btn) {
+  const id = btn.dataset.retire;
+  const who = staffById(id);
+  if (!who) return;
+  if (btn.dataset.ok !== '1') {
+    btn.dataset.ok = '1';
+    btn.textContent = `もう一度押すと${who.name}さんを外します（過去のシフトは残ります）`;
+    setTimeout(() => { if (btn.isConnected) { btn.dataset.ok = '0'; btn.textContent = '辞めた（スタッフから外す）'; } }, 5000);
+    return;
+  }
+  btn.disabled = true;
+  try {
+    await callRetry('mgr.retire', { staffId: id }, auth());
+    D.staff = D.staff.filter(s => s.id !== id);
+    delete D.submissions[id];
+    delete D.requests[id];
+    // 確定していない週は、その人の分を空き枠に戻す（サーバー側も同じことをしている）
+    let freed = 0;
+    if (D.period.status !== 'published') {
+      shifts.forEach(x => { if (x.staffId === id) { x.staffId = ''; freed++; } });
+    }
+    renderHeader();
+    renderSkill();
+    toast(`${who.name}さんをスタッフから外しました${freed ? `（この週の${freed}件は空き枠に戻しました）` : ''}`);
+  } catch (err) {
+    btn.disabled = false;
+    toast('外せませんでした：' + err.message);
+  }
 }
 
 /** 次の月を既定値にする（たいてい次の月を開くので） */

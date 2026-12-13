@@ -113,6 +113,23 @@ table.req td.tot, table.req th.tot { width: 62px; white-space: nowrap; }
 table.req td.tot small { color: var(--sub); font-size: 10px; }
 table.req td.tot.over { color: var(--err); font-weight: 700; }
 table.req tr.sum td { background: #fbfcfd; color: var(--sub); font-weight: 600; }
+/* 名前を押すと希望を代わりに入力できる（2026-12-13） */
+.tap { cursor: pointer; }
+table.req td.who.tap { color: var(--accent); text-decoration: underline dotted; text-underline-offset: 3px; }
+table.req tr.unsub td.who.tap { color: var(--err); }
+/* 個人別の勤務（この週） */
+table.req.ptot { min-width: 0; max-width: 560px; font-size: 12px; }
+table.req.ptot td { font-variant-numeric: tabular-nums; }
+table.req td.over { color: var(--err); font-weight: 700; }
+table.req tr.none td { color: var(--sub); }
+/* 希望を代わりに入力するパネル */
+table.wishtbl { border-collapse: collapse; width: 100%; font-size: 13px; margin: 6px 0; }
+table.wishtbl th, table.wishtbl td { padding: 5px 4px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+table.wishtbl th.sat { color: var(--sat); }
+table.wishtbl th.sun { color: var(--sun); }
+table.wishtbl select { font-size: 13px; }
+table.wishtbl select:disabled { opacity: .4; }
+.wchk { display: inline-flex; align-items: center; gap: 4px; }
 
 /* --- 週間シフト表（紙の形） --- */
 .sheet { overflow-x: auto; }

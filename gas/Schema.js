@@ -303,7 +303,7 @@ var VALUE_MAPS = {
   side:   { hall: 'ホール', kitchen: 'キッチン' },
   kind:     { month: '月の暫定', week: '週の確認' },
   status:   { draft: '準備中', open: '受付中', closed: '締切後', published: '確定済み' },
-  method:   { usual: 'いつも通り', custom: '変更あり' },
+  method:   { usual: 'いつも通り', custom: '変更あり', proxy: '店長が入力' },
   day_type: { weekday: '平日', weekend: '土日', holiday: '祝日' },
   level:    { error: '必須', warn: '注意' },
   source:   { auto: '自動作成', manual: '手直し', added: '手で追加', seat: '手で置いた枠' },

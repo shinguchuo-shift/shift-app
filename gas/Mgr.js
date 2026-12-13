@@ -715,3 +715,69 @@ function dayMaxByOf_(s, levelHours) {
   var of = function (v) { var n = hoursNum_(v); return n === null ? base : Math.round(n * 60); };
   return { weekday: base, weekend: of(s.day_max_h_we), holiday: of(s.day_max_h_hol) };
 }
+
+/**
+ * 店長がスタッフの代わりに希望を入れる（電話などで聞いた人の分。2026-12-13 オーナー要望）。
+ * 週の希望として保存し、提出の方法は「店長が入力」。受付の状態に関係なく入れられる。
+ * @param p { periodId, staffId, days: [{date,start,end}] }
+ */
+function mgrSubmitFor(req, p) {
+  requireManager(req);
+  var pid = String(p.periodId);
+  var period = readTable('Periods', function (r) { return String(r.period_id) === pid; })[0];
+  if (!period) throw apiError('noPeriod', '対象の週が見つかりません');
+  var who = readTable('Staff', function (r) { return r.active === true && r.staff_id === p.staffId; })[0];
+  if (!who) throw apiError('noStaff', 'スタッフが見つかりません');
+
+  // 時刻は数字だけ通す。日付はこの週の中だけ
+  var from = dateKey_(period.start_date), to = dateKey_(period.end_date);
+  var days = (p.days || []).filter(function (d) {
+    return d && String(d.date) >= from && String(d.date) <= to
+      && isFinite(d.start) && isFinite(d.end) && Number(d.end) > Number(d.start);
+  }).map(function (d) { return { date: String(d.date), start: Number(d.start), end: Number(d.end) }; });
+
+  var rev = writeWishes_(who.staff_id, pid, days, 'proxy');
+  return { periodId: pid, staffId: who.staff_id, rev: rev, days: days.length };
+}
+
+/**
+ * 辞めたスタッフを外す（店長画面から。2026-12-13 オーナー要望）。
+ * 行は消さず「在籍」を外す（過去のシフトが誰のものか分からなくなるため）。LINEの紐付けと招待コードも消す。
+ * まだ確定していない週のシフトに入っていた分は、枠を残して「空き枠」に戻す。
+ * @param p { staffId }
+ */
+function mgrRetire(req, p) {
+  var me = requireManager(req);
+  if (p.staffId === me.staff_id) throw apiError('self', '自分は外せません');
+  var who = readTable('Staff', function (r) { return r.active === true && r.staff_id === p.staffId; })[0];
+  if (!who) throw apiError('noStaff', 'スタッフが見つかりません');
+
+  // スタッフシートは列を見出しの名前で探して、そのセルだけ直す（シートは書き直さない）
+  var sh = sheetOf('Staff');
+  var toKey = headerToKey('Staff');
+  var head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) { return toKey[String(h).trim()] || ''; });
+  var colOf = function (k) { return head.indexOf(k) + 1; };
+  if (!colOf('active')) throw apiError('badSheet', 'スタッフシートに「在籍」の列が見つかりません');
+  sh.getRange(who._row, colOf('active')).setValue(false);
+  if (colOf('line_user_id')) sh.getRange(who._row, colOf('line_user_id')).setValue('');
+  if (colOf('invite_code')) sh.getRange(who._row, colOf('invite_code')).setValue('');
+  invalidateTable('Staff');
+
+  // 確定していない週のシフトから外して空き枠に戻す
+  var published = {};
+  readTable('Periods', function (r) { return r.status === 'published'; })
+    .forEach(function (r) { published[dateKey_(r.period_id)] = true; });
+  var ssh = sheetOf('Shifts');
+  var shead = ssh.getRange(1, 1, 1, ssh.getLastColumn()).getValues()[0].map(function (h) { return headerToKey('Shifts')[String(h).trim()] || ''; });
+  var cStaff = shead.indexOf('staff_id') + 1;
+  var freed = 0;
+  if (cStaff) {
+    readTable('Shifts', function (r) {
+      return String(r.staff_id) === String(who.staff_id) && !published[dateKey_(r.period_id)];
+    }).forEach(function (r) { ssh.getRange(r._row, cStaff).setValue(''); freed++; });
+    invalidateTable('Shifts');
+  }
+
+  appendRowTo('Log', { at: new Date(), type: 'setup', staff_id: who.staff_id, detail: '店長画面から退職にしました' });
+  return { staffId: who.staff_id, freed: freed };
+}

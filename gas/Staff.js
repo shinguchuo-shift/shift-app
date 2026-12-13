@@ -196,15 +196,25 @@ function meSubmit(req, p) {
     throw apiError('closed', 'いまは受付期間ではありません');
   }
 
+  var rev = writeWishes_(me.staff_id, pid, p.days, p.method || 'custom');
+  return { periodId: pid, rev: rev, days: (p.days || []).length };
+}
+
+/**
+ * 希望を書き込む（スタッフ本人の提出と、店長が代わりに入れるときの共通部分）。
+ * 行は消さず、古い行を無効にして rev を増やして追記する。
+ * @return 書いた rev
+ */
+function writeWishes_(staffId, pid, days, method) {
   // いまの最大 rev
   var rev = 1;
   readTable('Requests', function (r) {
-    return String(r.period_id) === pid && r.staff_id === me.staff_id;
+    return String(r.period_id) === pid && r.staff_id === staffId;
   }).forEach(function (r) { rev = Math.max(rev, (Number(r.rev) || 1) + 1); });
 
   // 古い行を無効にして、新しい rev を追記する
   var keep = readTable('Requests').map(function (r) {
-    var mine = String(r.period_id) === pid && r.staff_id === me.staff_id;
+    var mine = String(r.period_id) === pid && r.staff_id === staffId;
     return keysOf('Requests').map(function (k) {
       if (k === 'active' && mine) return false;
       if (k === 'date') return dateKey_(r.date);
@@ -212,9 +222,9 @@ function meSubmit(req, p) {
     });
   });
 
-  (p.days || []).forEach(function (d) {
+  (days || []).forEach(function (d) {
     if (!d || d.end <= d.start) return;
-    keep.push([pid, me.staff_id, d.date, d.start, d.end, rev, true]);
+    keep.push([pid, staffId, d.date, d.start, d.end, rev, true]);
   });
   writeTable('Requests', keep);
 
@@ -223,18 +233,18 @@ function meSubmit(req, p) {
   var subs = readTable('Submissions');
   var found = false;
   var rows = subs.map(function (r) {
-    var mine = String(r.period_id) === pid && r.staff_id === me.staff_id;
+    var mine = String(r.period_id) === pid && r.staff_id === staffId;
     if (mine) found = true;
     return keysOf('Submissions').map(function (k) {
       if (mine && k === 'updated_at') return now;
-      if (mine && k === 'method') return p.method || 'custom';
+      if (mine && k === 'method') return method;
       return r[k];
     });
   });
-  if (!found) rows.push([pid, me.staff_id, now, now, p.method || 'custom']);
+  if (!found) rows.push([pid, staffId, now, now, method]);
   writeTable('Submissions', rows);
 
-  return { periodId: pid, rev: rev, days: (p.days || []).length };
+  return rev;
 }
 
 /**

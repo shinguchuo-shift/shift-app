@@ -16,7 +16,8 @@ var WRITE_ACTIONS = {
   'me.link': true, 'me.submit': true,
   'mgr.saveShifts': true, 'mgr.saveRules': true, 'mgr.saveDemand': true, 'mgr.saveFrames': true,
   'mgr.saveStaff': true, 'mgr.saveUsual': true, 'mgr.saveNote': true,
-  'mgr.openPeriod': true, 'mgr.setStatus': true, 'mgr.publish': true
+  'mgr.openPeriod': true, 'mgr.setStatus': true, 'mgr.publish': true,
+  'mgr.submitFor': true, 'mgr.retire': true
 };
 
 function doPost(e) {
@@ -70,6 +71,8 @@ function route(action, req) {
     case 'mgr.openPeriod':  return mgrOpenPeriod(req, p);
     case 'mgr.setStatus':   return mgrSetStatus(req, p);
     case 'mgr.publish':     return mgrPublish(req, p);
+    case 'mgr.submitFor':   return mgrSubmitFor(req, p);
+    case 'mgr.retire':      return mgrRetire(req, p);
     default:
       throw apiError('unknownAction', '知らない操作です: ' + action);
   }
