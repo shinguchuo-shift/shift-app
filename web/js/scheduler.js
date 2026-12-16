@@ -676,11 +676,11 @@ export function checks(input, shifts, date) {
     }
   });
 
-  // 担当業務の外の側に入っている
+  // 担当業務の外の側に入っている。手直しでは担当外の人も選べるので「注意」（2026-12-16）
   list.forEach(x => {
     if (!sidesOf(x.staff).includes(x.side)) {
       const label = x.side === 'hall' ? 'ホール' : 'キッチン';
-      out.push({ kind: '担当外', level: 'error', message: `${x.staff.name}さんは${label}の担当ではありません` });
+      out.push({ kind: '担当外', level: 'warn', message: `${x.staff.name}さんは${label}の担当ではありません` });
     }
   });
 
